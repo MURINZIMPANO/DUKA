@@ -25,7 +25,10 @@ data class Purchase(
     val productId: Long,
     val amount: Double,
     val timestamp: Long = System.currentTimeMillis(),
-    val receiptNumber: String = "" // from MockEbmGateway
+    val receiptNumber: String = "", // from MockEbmGateway
+    val category: String = "",
+    val shopName: String = "",
+    val remoteId: String = ""
 )
 
 @Entity(tableName = "budget_goals")

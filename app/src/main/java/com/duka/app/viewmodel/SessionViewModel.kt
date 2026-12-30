@@ -6,12 +6,16 @@ import com.duka.app.data.local.entity.User
 import com.duka.app.data.repository.BusinessRepository
 import com.duka.app.data.repository.EmployeeRepository
 import com.duka.app.data.repository.UserRepository
+import com.duka.app.data.session.SavedAccount
 import com.duka.app.data.session.SessionManager
+import com.duka.phase3.sync.ProductCatalogSync
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -38,8 +42,14 @@ class SessionViewModel @Inject constructor(
     private val sessionManager: SessionManager,
     private val userRepository: UserRepository,
     private val businessRepository: BusinessRepository,
-    private val employeeRepository: EmployeeRepository
+    private val employeeRepository: EmployeeRepository,
+    private val productCatalogSync: ProductCatalogSync
 ) : ViewModel() {
+
+    val savedAccounts: StateFlow<List<SavedAccount>> = sessionManager.savedAccounts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private var sessionEpochCounter = 0
 
     /** The current navigation destination. */
     sealed class NavDestination {
@@ -62,7 +72,8 @@ class SessionViewModel @Inject constructor(
         val currentUser: User? = null,
         val currentUserName: String = "",
         val currentRole: String? = null,
-        val currentBusinessId: Long = 0L
+        val currentBusinessId: Long = 0L,
+        val sessionEpoch: Int = 0
     )
 
     private val _uiState = MutableStateFlow(SessionUiState())
@@ -87,6 +98,7 @@ class SessionViewModel @Inject constructor(
                             currentUserName = userName,
                             currentRole = role,
                             currentBusinessId = businessId,
+                            sessionEpoch = ++sessionEpochCounter,
                             destination = when (role) {
                                 "owner" -> NavDestination.Dashboard
                                 "employee" -> NavDestination.EmployeeSell
@@ -159,6 +171,7 @@ class SessionViewModel @Inject constructor(
                         currentUserName = user.fullName,
                         currentRole = user.role,
                         currentBusinessId = businessId,
+                        sessionEpoch = ++sessionEpochCounter,
                         destination = when (user.role) {
                             "owner" -> NavDestination.Dashboard
                             "employee" -> NavDestination.EmployeeSell
@@ -216,9 +229,21 @@ class SessionViewModel @Inject constructor(
                     return@launch
                 }
 
-                // Active employee found — resolve the linked User row
-                val user = userRepository.getById(anyEmployee.userId)
+                var user = if (anyEmployee.userId > 0L) userRepository.getById(anyEmployee.userId) else null
                 if (user == null) {
+                    val createdId = userRepository.createUser(
+                        User(
+                            businessId = anyEmployee.businessId,
+                            fullName = anyEmployee.name,
+                            phoneOrEmail = anyEmployee.email.ifBlank { anyEmployee.phone }.ifBlank { "${code.lowercase()}@staff.duka.local" }.lowercase(),
+                            passwordHash = "",
+                            role = "employee"
+                        )
+                    )
+                    employeeRepository.linkUser(anyEmployee.id, anyEmployee.businessId, createdId)
+                    user = userRepository.getById(createdId)
+                }
+                if (user == null || user.isDeleted) {
                     _uiState.update {
                         it.copy(isLoading = false, error = "Employee account not found. Contact your shop owner.")
                     }
@@ -243,6 +268,7 @@ class SessionViewModel @Inject constructor(
                         currentUserName = user.fullName,
                         currentRole = "employee",
                         currentBusinessId = anyEmployee.businessId,
+                        sessionEpoch = ++sessionEpochCounter,
                         destination = NavDestination.EmployeeSell
                     )
                 }
@@ -330,6 +356,7 @@ class SessionViewModel @Inject constructor(
                         currentUserName = fullName,
                         currentRole = "client",
                         currentBusinessId = 0L,
+                        sessionEpoch = ++sessionEpochCounter,
                         destination = NavDestination.ClientDiscover,
                         error = null
                     )
@@ -354,7 +381,8 @@ class SessionViewModel @Inject constructor(
         businessType: String,
         employeeCount: Int,
         language: String,
-        district: String
+        district: String,
+        motto: String = ""
     ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
@@ -384,7 +412,8 @@ class SessionViewModel @Inject constructor(
                         type = businessType,
                         employeeCount = employeeCount,
                         language = language,
-                        district = district
+                        district = district,
+                        motto = motto.trim()
                     )
                 )
 
@@ -424,10 +453,12 @@ class SessionViewModel @Inject constructor(
                         currentUserName = ownerName.trim(),
                         currentRole = "owner",
                         currentBusinessId = businessId,
+                        sessionEpoch = ++sessionEpochCounter,
                         destination = NavDestination.Dashboard,
                         error = null
                     )
                 }
+                businessRepository.getById(businessId)?.let { productCatalogSync.pushShopProfileAndCatalog(it) }
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(isLoading = false, error = "Failed to create account: ${e.message}")
@@ -458,13 +489,66 @@ class SessionViewModel @Inject constructor(
                 _uiState.update {
                     SessionUiState(
                         isLoading = false,
-                        destination = NavDestination.Login
+                        destination = NavDestination.Login,
+                        sessionEpoch = ++sessionEpochCounter
                     )
                 }
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(error = "Logout failed: ${e.message}")
                 }
+            }
+        }
+    }
+
+    /** Switch to another saved account (validated by SessionManager) and reset navigation. */
+    fun switchAccount(target: SavedAccount, onError: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            val error = sessionManager.switchToAccount(target)
+            if (error != null) {
+                _uiState.update { it.copy(error = error) }
+                onError(error)
+                return@launch
+            }
+            val user = userRepository.getById(target.userId)
+            val role = target.role
+            val businessId = target.businessId
+            val destination = when (role) {
+                "owner" -> NavDestination.Dashboard
+                "employee" -> NavDestination.EmployeeSell
+                "client" -> NavDestination.ClientDiscover
+                "government_admin" -> NavDestination.GovernmentAdmin
+                else -> NavDestination.Login
+            }
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    error = null,
+                    currentUser = user,
+                    currentUserName = user?.fullName ?: target.userName,
+                    currentRole = role,
+                    currentBusinessId = businessId,
+                    destination = destination,
+                    sessionEpoch = ++sessionEpochCounter
+                )
+            }
+        }
+    }
+
+    suspend fun removeSavedAccount(target: SavedAccount) {
+        sessionManager.removeSavedAccount(target.userId, target.businessId, target.role)
+    }
+
+    /** Navigate to Login to add another account while keeping saved accounts in switcher. */
+    fun addAnotherAccount() {
+        viewModelScope.launch {
+            sessionManager.clearSession()
+            _uiState.update {
+                SessionUiState(
+                    isLoading = false,
+                    destination = NavDestination.Login,
+                    sessionEpoch = ++sessionEpochCounter
+                )
             }
         }
     }

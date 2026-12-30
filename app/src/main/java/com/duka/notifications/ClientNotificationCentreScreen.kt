@@ -136,11 +136,11 @@ fun ClientNotificationCentreScreen(
                             NotificationCard(
                                 notification = notif,
                                 onTap = {
-                                    scope.launch { appNotificationRepository.markAsRead(notif.id) }
+                                    scope.launch { appNotificationRepository.markAsRead(notif.id, clientUserId) }
                                     onNotificationTap(notif.actionRoute)
                                 },
                                 onMarkRead = {
-                                    scope.launch { appNotificationRepository.markAsRead(notif.id) }
+                                    scope.launch { appNotificationRepository.markAsRead(notif.id, clientUserId) }
                                 },
                                 onDelete = {
                                     scope.launch { appNotificationRepository.deleteById(notif.id) }

@@ -36,21 +36,29 @@ fun CategoryQuickStartDialog(
     category: String,
     businessId: Long,
     productRepository: com.duka.app.data.repository.ProductRepository,
+    sessionManager: com.duka.app.data.session.SessionManager? = null,
     onDismiss: () -> Unit
 ) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val handleDismiss: () -> Unit = {
+        scope.launch {
+            try { sessionManager?.markQuickStartHandled() } catch (_: Exception) {}
+            onDismiss()
+        }
+    }
+
     if (!CategoryTemplates.hasTemplate(category)) {
         // Unknown category: nothing to offer — call sites can skip showing the dialog.
-        androidx.compose.runtime.LaunchedEffect(Unit) { onDismiss() }
+        androidx.compose.runtime.LaunchedEffect(Unit) { handleDismiss() }
         return
     }
 
     val starters = remember(category) { CategoryTemplates.starterProducts(category) }
     // Every item pre-selected; the owner can uncheck anything they don't want.
     val selected = remember(category) { mutableStateOf(starters.map { true }.toBooleanArray()) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = handleDismiss,
         title = {
             Text(
                 CategoryTemplates.offerTitle(category),
@@ -108,12 +116,13 @@ fun CategoryQuickStartDialog(
                             )
                         )
                     }
+                    try { sessionManager?.markQuickStartHandled() } catch (_: Exception) {}
                     onDismiss()
                 }
             }) { Text("Add selected") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("No thanks") }
+            TextButton(onClick = handleDismiss) { Text("No thanks") }
         }
     )
 }

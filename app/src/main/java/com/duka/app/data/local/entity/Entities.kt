@@ -12,7 +12,8 @@ data class Business(
     val employeeCount: Int,
     val language: String,
     val district: String,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val motto: String = ""
 )
 
 @Entity(tableName = "products")
@@ -27,7 +28,8 @@ data class Product(
     // V5 additions
     val isDeleted: Boolean = false,
     val costPrice: Long = 0,        // cost from supplier, 0 = not set
-    val lowStockThreshold: Int = 5  // alert when stock drops below this
+    val lowStockThreshold: Int = 5, // alert when stock drops below this
+    val imageUri: String = ""
 )
 
 @Entity(tableName = "sales")
@@ -37,7 +39,8 @@ data class Sale(
     val businessId: Long,
     val amount: Double,
     val timestamp: Long = System.currentTimeMillis(),
-    val source: String // "owner" | "employee" | "voice" | "client"
+    val source: String, // "owner" | "employee" | "voice" | "client"
+    val employeeId: Long = 0
 )
 
 @Entity(tableName = "employees")
@@ -47,10 +50,12 @@ data class Employee(
     val userId: Long = 0,          // NEW — links to the User row created when they join
     val code: String,              // 6-digit alphanumeric, unique per business
     val name: String,
-    val role: String = "cashier", // "cashier" | "stockist" | "manager"
+    val role: String = "cashier", // "cashier" | "stockist" | "manager" | custom label
     val isActive: Boolean = true,  // false = deactivated, can no longer log in
     val joinedAt: Long = System.currentTimeMillis(),
-    val lastSeenAt: Long? = null   // updated each time the employee logs in; null if never used
+    val lastSeenAt: Long? = null,  // updated each time the employee logs in; null if never used
+    val phone: String = "",
+    val email: String = ""
 )
 
 @Entity(tableName = "chat_messages")
@@ -60,7 +65,19 @@ data class ChatMessage(
     val senderRole: String,
     val senderLabel: String,
     val text: String,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val threadKey: String = "team",
+    val senderUserId: Long = 0,
+    val recipientUserId: Long = 0,
+    val senderKey: String = "",
+    val recipientKey: String = "",
+    val isBroadcast: Boolean = false,
+    val attachmentUrl: String = "",
+    val attachmentName: String = "",
+    val attachmentType: String = "",
+    val remoteId: String = "",
+    val pendingPush: Boolean = false,
+    val readAt: Long? = null
 )
 
 @Entity(tableName = "promos")

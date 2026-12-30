@@ -122,7 +122,7 @@ fun AnalyticsHubScreen(
     onNavigateToTaxEbm: () -> Unit,
     onNavigateToProducts: () -> Unit
 ) {
-    val business by businessRepository.getActiveBusiness().collectAsState(initial = null)
+    val business by businessRepository.getSessionBusiness().collectAsState(initial = null)
     val businessId = business?.id ?: 0L
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(pageCount = { AnalyticsPeriod.entries.size })

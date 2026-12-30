@@ -80,7 +80,7 @@ fun ReportIssueScreen(
     issueRepository: IssueRepository,
     onBack: () -> Unit
 ) {
-    val business by businessRepository.getActiveBusiness().collectAsState(initial = null)
+    val business by businessRepository.getSessionBusiness().collectAsState(initial = null)
     val scope = rememberCoroutineScope()
     var category by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }

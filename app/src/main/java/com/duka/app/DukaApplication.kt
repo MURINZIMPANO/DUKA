@@ -3,11 +3,17 @@ package com.duka.app
 import android.app.Application
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
+import androidx.hilt.work.HiltWorkerFactory
 import androidx.room.Room
+import androidx.work.Configuration
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import com.duka.app.data.local.DukaDatabase
 import com.duka.app.data.session.SessionManager
 import com.duka.android.data.di.androidRepositoryModule
 import com.duka.android.data.di.androidViewModelModule
+import com.duka.intelligence.StockIntelligenceWorker
 import com.duka.shared.di.androidPlatformModule
 import com.duka.shared.di.sharedModule
 import dagger.hilt.android.HiltAndroidApp
@@ -17,13 +23,20 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
 @HiltAndroidApp
-class DukaApplication : Application() {
+class DukaApplication : Application(), Configuration.Provider {
 
     @Inject lateinit var initializer: DukaInitializer
     @Inject lateinit var sessionManager: SessionManager
+    @Inject lateinit var workerFactory: HiltWorkerFactory
+
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder()
+            .setWorkerFactory(workerFactory)
+            .build()
 
     override fun onCreate() {
         super.onCreate()
@@ -39,7 +52,8 @@ class DukaApplication : Application() {
                 DukaDatabase.MIGRATION_4_5,
                 DukaDatabase.MIGRATION_5_6,
                 DukaDatabase.MIGRATION_6_7,
-                DukaDatabase.MIGRATION_7_8
+                DukaDatabase.MIGRATION_7_8,
+                DukaDatabase.MIGRATION_8_9
             )
             .build()
 
@@ -66,10 +80,23 @@ class DukaApplication : Application() {
             }
         }
 
-        // Apply persisted language before any UI renders
+        // Apply persisted language before any UI renders and restore Supabase RLS context
         CoroutineScope(Dispatchers.IO).launch {
             val langCode = sessionManager.languageCode.first()
             applyLocale(langCode)
+            sessionManager.refreshRequestContext()
+        }
+
+        // Schedule daily stock intelligence (uses HiltWorkerFactory via Configuration.Provider)
+        try {
+            val request = PeriodicWorkRequestBuilder<StockIntelligenceWorker>(24, TimeUnit.HOURS).build()
+            WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+                StockIntelligenceWorker.WORK_NAME,
+                ExistingPeriodicWorkPolicy.KEEP,
+                request
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
     }
 

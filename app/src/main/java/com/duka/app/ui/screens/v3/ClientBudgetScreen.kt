@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
@@ -126,8 +127,22 @@ fun ClientBudgetScreen(
     }
 
     var weeklySpend by remember { mutableDoubleStateOf(0.0) }
-    LaunchedEffect(clientUserId) {
+    var categorySpending by remember { mutableStateOf<List<CategoryRevenue>>(emptyList()) }
+    var businessSpending by remember { mutableStateOf<List<BusinessSpend>>(emptyList()) }
+    var businessNames by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
+
+    LaunchedEffect(clientUserId, purchases) {
         weeklySpend = purchaseRepository.getTotalSpentInRange(clientUserId, weekStart, now) ?: 0.0
+        categorySpending = purchaseRepository.spendingByCategory(clientUserId, weekStart, now)
+        businessSpending = purchaseRepository.spendingByBusiness(clientUserId, weekStart, now)
+        if (businessRepository != null && businessSpending.isNotEmpty()) {
+            val names = mutableMapOf<Long, String>()
+            businessSpending.forEach { spend ->
+                val biz = businessRepository.getById(spend.businessId)
+                if (biz != null) names[spend.businessId] = biz.name
+            }
+            businessNames = names
+        }
     }
 
     val weeklyLimit = budgetGoal?.weeklyLimit ?: 25000.0
@@ -233,6 +248,17 @@ fun ClientBudgetScreen(
                                 color = White,
                                 style = MaterialTheme.typography.headlineMedium
                             )
+                        }
+                    },
+                    navigationIcon = {
+                        if (onBack != null) {
+                            IconButton(onClick = onBack) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = White
+                                )
+                            }
                         }
                     },
                     actions = {
@@ -464,7 +490,7 @@ fun ClientBudgetScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     SpendingBreakdownSection(
                         purchases = purchases,
-                        businessNames = emptyMap(), // Will be populated with business names
+                        businessNames = businessNames,
                         budgetGoal = budgetGoal,
                         clientUserId = clientUserId
                     )
@@ -472,32 +498,6 @@ fun ClientBudgetScreen(
 
                 // Pie charts: Spending by category and by shop
                 item(key = "pie_charts") {
-                    var categorySpending by remember { mutableStateOf<List<CategoryRevenue>>(emptyList()) }
-                    var businessSpending by remember { mutableStateOf<List<BusinessSpend>>(emptyList()) }
-                    var businessNames by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
-
-                    // Time filter: this week by default
-                    val today = remember { LocalDate.now() }
-                    val weekStartMs = remember {
-                        today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-                            .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                    }
-                    val nowMs = remember { System.currentTimeMillis() }
-
-                    LaunchedEffect(clientUserId) {
-                        categorySpending = purchaseRepository.spendingByCategory(clientUserId, weekStartMs, nowMs)
-                        businessSpending = purchaseRepository.spendingByBusiness(clientUserId, weekStartMs, nowMs)
-                        // Resolve business names
-                        if (businessRepository != null) {
-                            val names = mutableMapOf<Long, String>()
-                            businessSpending.forEach { spend ->
-                                val biz = businessRepository.getById(spend.businessId)
-                                if (biz != null) names[spend.businessId] = biz.name
-                            }
-                            businessNames = names
-                        }
-                    }
-
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
                             "Where your money goes",

@@ -29,7 +29,10 @@ data class ExploreShop(
     val productCount: Int = 0,
     val registeredAt: Long = 0,                // epoch millis — "New on Duka" ordering
     val isFlagged: Boolean = false,            // set by admins in the portal; hidden from Explore
-    val syncedAt: Long = 0                     // local cache bookkeeping
+    val syncedAt: Long = 0,                    // local cache bookkeeping
+    val motto: String = "",
+    val details: String = "",
+    val phone: String = ""
 )
 
 /**
@@ -45,10 +48,19 @@ data class ClientChatMessage(
     val conversationId: String,                // deterministic pair id (see ChatConversations)
     val shopId: String,                        // remote shop uuid — lets either side open the thread
     val clientUserId: Long,                    // the client side of the conversation
-    val senderRole: String,                    // "owner" | "client"
+    val senderRole: String,                    // "owner" | "client" | "system" ("employee" mapped to owner on wire)
     val participantType: String,               // "employee" | "client" (spec field)
     val senderLabel: String,                   // display name
     val text: String,
     val timestamp: Long,
-    val pendingPush: Boolean = false           // true = not yet confirmed by server
+    val pendingPush: Boolean = false,          // true = not yet confirmed by server
+    val senderUserId: Long = 0,
+    val assignedEmployeeId: Long = 0,          // staff member handling this conversation (0 = unassigned)
+    val resolvedAt: Long = 0,                  // 0 = open inquiry; >0 = resolved timestamp
+    val readAt: Long = 0,                      // last time the peer side read this message
+    val attachmentUrl: String = "",
+    val attachmentName: String = "",
+    val attachmentType: String = "",
+    val productRef: String = "",
+    val productName: String = ""
 )

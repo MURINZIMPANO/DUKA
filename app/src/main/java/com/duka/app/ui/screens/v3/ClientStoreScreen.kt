@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,7 +90,10 @@ fun ClientStoreScreen(
     onBack: () -> Unit,
     onPurchaseComplete: (saleId: Long) -> Unit
 ) {
-    val business by businessRepository.getActiveBusiness().collectAsState(initial = null)
+    var business by remember(businessId) { mutableStateOf<com.duka.app.data.local.entity.Business?>(null) }
+    LaunchedEffect(businessId) {
+        business = runCatching { businessRepository.getById(businessId) }.getOrNull()
+    }
     val products by productRepository.getProductsByBusiness(businessId)
         .collectAsState(initial = emptyList())
     val currencyFormat = remember { NumberFormat.getNumberInstance(Locale.US) }
@@ -114,11 +118,12 @@ fun ClientStoreScreen(
                     title = {
                         Column {
                             Text(
-                                business?.name ?: "Store",
+                                listOfNotNull(business?.name, business?.motto?.takeIf { it.isNotBlank() }).joinToString(" • ").ifBlank { "Store" },
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     color = OnSurfaceVariant,
                                     fontSize = 11.sp
-                                )
+                                ),
+                                maxLines = 1
                             )
                             Text(
                                 selectedProduct?.name ?: "Store",
@@ -140,7 +145,12 @@ fun ClientStoreScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 16.dp,
+                    bottom = 96.dp // leave room above bottom navigation bar
+                ),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Top product card (if a product is selected, show it; otherwise show first)

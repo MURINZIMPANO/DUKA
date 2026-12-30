@@ -86,7 +86,7 @@ fun RequestRestockScreen(
     restockRequestRepository: RestockRequestRepository,
     onBack: (() -> Unit)? = null
 ) {
-    val business by businessRepository.getActiveBusiness().collectAsState(initial = null)
+    val business by businessRepository.getSessionBusiness().collectAsState(initial = null)
     val products by productRepository.getProductsByBusiness(business?.id ?: 0L)
         .collectAsState(initial = emptyList())
     val wholesalers by wholesalerRepository.getAll().collectAsState(initial = emptyList())

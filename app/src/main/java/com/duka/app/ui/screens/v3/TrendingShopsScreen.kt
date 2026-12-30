@@ -76,7 +76,7 @@ fun TrendingShopsScreen(
     shopRatingRepository: ShopRatingRepository,
     onBack: (() -> Unit)? = null
 ) {
-    val business by businessRepository.getActiveBusiness().collectAsState(initial = null)
+    val business by businessRepository.getSessionBusiness().collectAsState(initial = null)
     val allRatings by shopRatingRepository.getAllRanked().collectAsState(initial = emptyList())
 
     var selectedDistrict by remember { mutableStateOf("All") }

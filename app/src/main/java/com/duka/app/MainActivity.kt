@@ -111,12 +111,29 @@ class MainActivity : ComponentActivity() {
     // Phase 3 (Explore + client chat)
     @Inject lateinit var phase3Repository: com.duka.phase3.data.Phase3Repository
     @Inject lateinit var clientChatService: com.duka.phase3.chat.ClientChatService
+    @Inject lateinit var clientChatMessageDao: com.duka.app.data.local.dao.ClientChatMessageDao
+    @Inject lateinit var realtimeClient: com.duka.phase3.sync.SupabaseRealtimeClient
     // Phase 4 (client purchase flow + instant EBM receipt)
     @Inject lateinit var clientPurchaseSyncService: com.duka.phase4.sync.ClientPurchaseSyncService
+    @Inject lateinit var teamChatService: com.duka.phase3.chat.TeamChatService
+    @Inject lateinit var mediaStorage: com.duka.app.data.media.MediaStorage
+    @Inject lateinit var userDao: com.duka.app.data.local.dao.UserDao
+    @Inject lateinit var issueReportDao: com.duka.app.data.local.dao.IssueReportDao
+    @Inject lateinit var productCatalogSync: com.duka.phase3.sync.ProductCatalogSync
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                this, android.Manifest.permission.POST_NOTIFICATIONS
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
         setContent {
             DukaTheme {
                 DukaApp(
@@ -144,7 +161,14 @@ class MainActivity : ComponentActivity() {
                     expenseRepository = expenseRepository,
                     phase3Repository = phase3Repository,
                     clientChatService = clientChatService,
-                    clientPurchaseSyncService = clientPurchaseSyncService
+                    clientChatMessageDao = clientChatMessageDao,
+                    realtimeClient = realtimeClient,
+                    clientPurchaseSyncService = clientPurchaseSyncService,
+                    teamChatService = teamChatService,
+                    mediaStorage = mediaStorage,
+                    userDao = userDao,
+                    issueReportDao = issueReportDao,
+                    productCatalogSync = productCatalogSync
                 )
             }
         }
@@ -180,8 +204,15 @@ fun DukaApp(
     // Phase 3
     phase3Repository: com.duka.phase3.data.Phase3Repository,
     clientChatService: com.duka.phase3.chat.ClientChatService,
+    clientChatMessageDao: com.duka.app.data.local.dao.ClientChatMessageDao,
+    realtimeClient: com.duka.phase3.sync.SupabaseRealtimeClient,
     // Phase 4
-    clientPurchaseSyncService: com.duka.phase4.sync.ClientPurchaseSyncService
+    clientPurchaseSyncService: com.duka.phase4.sync.ClientPurchaseSyncService,
+    teamChatService: com.duka.phase3.chat.TeamChatService,
+    mediaStorage: com.duka.app.data.media.MediaStorage,
+    userDao: com.duka.app.data.local.dao.UserDao,
+    issueReportDao: com.duka.app.data.local.dao.IssueReportDao,
+    productCatalogSync: com.duka.phase3.sync.ProductCatalogSync
 ) {
     val navController = rememberNavController()
     val sessionViewModel: SessionViewModel = hiltViewModel()
@@ -203,8 +234,10 @@ fun DukaApp(
         }
     }
 
-    // Navigate when destination changes (single source of truth)
-    LaunchedEffect(sessionState.destination) {
+    // Navigate when destination or session epoch changes (single source of truth).
+    // A new session epoch always clears the back stack so no stale shop/user screen survives.
+    var lastHandledEpoch by remember { mutableIntStateOf(sessionState.sessionEpoch) }
+    LaunchedEffect(sessionState.destination, sessionState.sessionEpoch) {
         val target = when (sessionState.destination) {
             is SessionViewModel.NavDestination.Login -> NavRoutes.LOGIN
             is SessionViewModel.NavDestination.CompanySignup -> NavRoutes.COMPANY_SIGNUP
@@ -217,7 +250,9 @@ fun DukaApp(
             is SessionViewModel.NavDestination.Splash -> NavRoutes.SPLASH
         }
 
-        if (navController.currentDestination?.route != target) {
+        val epochChanged = lastHandledEpoch != sessionState.sessionEpoch
+        lastHandledEpoch = sessionState.sessionEpoch
+        if (navController.currentDestination?.route != target || epochChanged) {
             navController.navigate(target) {
                 popUpTo(0) { inclusive = true }
                 launchSingleTop = true
@@ -235,12 +270,18 @@ fun DukaApp(
     if (phase4IsOwner) {
         androidx.compose.runtime.LaunchedEffect(sessionState.currentRole) {
             val businessId = sessionManager.getBusinessId()
-            while (isActive) {
-                try {
-                    clientPurchaseSyncService.pullAndImportForOwner(businessId)
-                } catch (_: Exception) { /* visible via syncState; never crash the app */ }
-                delay(15_000)
-            }
+            // Realtime invalidation for incoming orders, with a 15s fallback poll.
+            val ticks = realtimeClient.observeTableTicks(
+                scope = this,
+                table = "client_sales",
+                pollFallbackMillis = 15_000L,
+                onTick = {
+                    try {
+                        clientPurchaseSyncService.pullAndImportForOwner(businessId)
+                    } catch (_: Exception) { /* visible via syncState; never crash the app */ }
+                }
+            )
+            try { ticks.join() } finally { ticks.cancel() }
         }
     } else {
         // Client devices: complete any purchase pushes that were queued offline.
@@ -360,6 +401,11 @@ fun DukaApp(
                                 ownerName, phone, password, bizName, bizType, empCount, lang, district
                             )
                         },
+                        onCreateAccountWithMotto = { ownerName, phone, password, bizName, bizType, empCount, lang, district, motto ->
+                            sessionViewModel.createBusinessAccount(
+                                ownerName, phone, password, bizName, bizType, empCount, lang, district, motto
+                            )
+                        },
                         onGoToLogin = { sessionViewModel.goToLogin() }
                     )
                 }
@@ -400,6 +446,8 @@ fun DukaApp(
                         saleRepository = saleRepository,
                         employeeRepository = employeeRepository,
                         productAlertRepository = productAlertRepository,
+                        clientChatMessageDao = clientChatMessageDao,
+                        issueReportDao = issueReportDao,
                         onNavigateToAddProduct = { navController.navigate(NavRoutes.ADD_PRODUCT) },
                         onNavigateToTax = { navController.navigate(NavRoutes.TAX_EBM) },
                         onNavigateToVoiceAdd = { navController.navigate(NavRoutes.VOICE_ADD) },
@@ -415,6 +463,7 @@ fun DukaApp(
                         businessRepository = businessRepository,
                         productRepository = productRepository,
                         productAlertRepository = productAlertRepository,
+                        sessionManager = sessionManager,
                         onNavigateToAddProduct = { navController.navigate(NavRoutes.ADD_PRODUCT) },
                         onNavigateToEditProduct = { productId ->
                             navController.navigate(NavRoutes.editProductRoute(productId))
@@ -428,19 +477,19 @@ fun DukaApp(
                     arguments = listOf(navArgument("productId") { type = NavType.LongType })
                 ) { backStackEntry ->
                     val productId = backStackEntry.arguments?.getLong("productId") ?: 0L
-                    val bizId = kotlinx.coroutines.runBlocking { sessionManager.getBusinessId() }
                     com.duka.products.management.EditProductScreen(
                         productId = productId,
-                        businessId = bizId,
+                        businessId = sessionState.currentBusinessId,
                         productRepository = productRepository,
                         stockAdjustmentRepository = stockAdjustmentRepository,
+                        mediaStorage = mediaStorage,
                         onBack = { navController.popBackStack() }
                     )
                 }
 
                 // Alert Centre (V6)
                 composable(NavRoutes.ALERT_CENTRE) {
-                    val bizId = kotlinx.coroutines.runBlocking { sessionManager.getBusinessId() }
+                    val bizId = sessionState.currentBusinessId
                     com.duka.notifications.AlertCentreScreen(
                         businessId = bizId,
                         productAlertRepository = productAlertRepository,
@@ -466,7 +515,7 @@ fun DukaApp(
 
                 // Owner Notifications (V6)
                 composable(NavRoutes.OWNER_NOTIFICATIONS) {
-                    val bizId = kotlinx.coroutines.runBlocking { sessionManager.getBusinessId() }
+                    val bizId = sessionState.currentBusinessId
                     val uid = sessionState.currentUser?.id ?: 0L
                     com.duka.notifications.OwnerNotificationCentreScreen(
                         businessId = bizId,
@@ -499,7 +548,7 @@ fun DukaApp(
                 // Employee Notifications (V6)
                 composable(NavRoutes.EMPLOYEE_NOTIFICATIONS) {
                     val uid = sessionState.currentUser?.id ?: 0L
-                    val bizId = kotlinx.coroutines.runBlocking { sessionManager.getBusinessId() }
+                    val bizId = sessionState.currentBusinessId
                     com.duka.notifications.EmployeeNotificationCentreScreen(
                         userId = uid,
                         businessId = bizId,
@@ -516,7 +565,8 @@ fun DukaApp(
                     AddProductScreen(
                         businessRepository = businessRepository,
                         productRepository = productRepository,
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        mediaStorage = mediaStorage
                     )
                 }
 
@@ -528,8 +578,11 @@ fun DukaApp(
                         saleRepository = saleRepository,
                         appNotificationRepository = appNotificationRepository,
                         employeeUserId = sessionState.currentUser?.id ?: 0L,
-                        employeeBusinessId = kotlinx.coroutines.runBlocking { sessionManager.getBusinessId() },
+                        employeeBusinessId = sessionState.currentBusinessId,
                         employeeName = sessionState.currentUserName.ifBlank { "Employee" },
+                        employeeRepository = employeeRepository,
+                        stockAdjustmentRepository = stockAdjustmentRepository,
+                        userDao = userDao,
                         onLogout = { sessionViewModel.logout() },
                         onNavigateToSettings = { navController.navigate(NavRoutes.EMPLOYEE_SETTINGS) },
                         onNavigateToNotifications = { navController.navigate(NavRoutes.EMPLOYEE_NOTIFICATIONS) }
@@ -586,8 +639,12 @@ fun DukaApp(
                     ChatScreen(
                         businessRepository = businessRepository,
                         chatRepository = chatRepository,
+                        employeeRepository = employeeRepository,
+                        sessionManager = sessionManager,
                         onBack = { navController.popBackStack() },
-                        onNavigateToSettings = { navController.navigate(NavRoutes.SETTINGS) }
+                        onNavigateToSettings = { navController.navigate(NavRoutes.SETTINGS) },
+                        teamChatService = teamChatService,
+                        mediaStorage = mediaStorage
                     )
                 }
 
@@ -638,7 +695,10 @@ fun DukaApp(
                         employeeRepository = employeeRepository,
                         onBack = { navController.popBackStack() },
                         onNavigateToSuggestionsHistory = { navController.navigate(NavRoutes.SUGGESTIONS_HISTORY) },
-                        onNavigateToDataPrivacy = { navController.navigate(NavRoutes.DATA_PRIVACY) }
+                        onNavigateToDataPrivacy = { navController.navigate(NavRoutes.DATA_PRIVACY) },
+                        onLogout = { sessionViewModel.logout() },
+                        sessionViewModel = sessionViewModel,
+                        productCatalogSync = productCatalogSync
                     )
                 }
 
@@ -670,7 +730,10 @@ fun DukaApp(
                         businessRepository = businessRepository,
                         onBack = { navController.popBackStack() },
                         onNavigateToSuggestionsHistory = { navController.navigate(NavRoutes.SUGGESTIONS_HISTORY) },
-                        onNavigateToDataPrivacy = { navController.navigate(NavRoutes.DATA_PRIVACY) }
+                        onNavigateToDataPrivacy = { navController.navigate(NavRoutes.DATA_PRIVACY) },
+                        onLogout = { sessionViewModel.logout() },
+                        sessionViewModel = sessionViewModel,
+                        productCatalogSync = productCatalogSync
                     )
                 }
 
@@ -698,7 +761,10 @@ fun DukaApp(
                         viewModel = settingsViewModel,
                         businessRepository = businessRepository,
                         employeeRepository = employeeRepository,
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        onLogout = { sessionViewModel.logout() },
+                        sessionViewModel = sessionViewModel,
+                        productCatalogSync = productCatalogSync
                     )
                 }
 
@@ -718,8 +784,13 @@ fun DukaApp(
                             onBusinessSelected = { bizId ->
                                 navController.navigate(NavRoutes.clientStoreRoute(bizId))
                             },
+                            onBack = if (navController.previousBackStackEntry != null) { { navController.popBackStack() } } else null,
                             onNavigateToSettings = { navController.navigate(NavRoutes.CLIENT_SETTINGS) },
-                            onLogout = { sessionViewModel.logout() }
+                            onLogout = { sessionViewModel.logout() },
+                            phase3Repository = phase3Repository,
+                            onShopRemoteSelected = { shopRemoteId, _ ->
+                                navController.navigate(NavRoutes.shopProfileRoute(shopRemoteId))
+                            }
                         )
                     }
                 }
@@ -779,6 +850,8 @@ fun DukaApp(
                                 clientUserId = clientUserId,
                                 budgetGoalRepository = budgetGoalRepository,
                                 purchaseRepository = purchaseRepository,
+                                businessRepository = businessRepository,
+                                onBack = if (navController.previousBackStackEntry != null) { { navController.popBackStack() } } else null,
                                 onNavigateToSettings = { navController.navigate(NavRoutes.CLIENT_SETTINGS) },
                                 onLogout = { sessionViewModel.logout() }
                             )
@@ -894,7 +967,8 @@ fun DukaApp(
                             userDistrict = "Kigali", // Phase 3 heuristic default; profile district lands in a later pass
                             onOpenShop = { remoteId ->
                                 navController.navigate(NavRoutes.shopProfileRoute(remoteId))
-                            }
+                            },
+                            onBack = if (navController.previousBackStackEntry != null) { { navController.popBackStack() } } else null
                         )
                     }
                 }
@@ -963,22 +1037,36 @@ fun DukaApp(
                         clientUserId = clientUserId,
                         senderRole = senderRole,
                         senderName = sessionState.currentUserName.ifBlank { if (senderRole == "client") "Client" else "Owner" },
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        mediaStorage = mediaStorage,
+                        employeeRepository = employeeRepository,
+                        isStaff = senderRole != "client",
+                        staffBusinessId = sessionState.currentBusinessId
                     )
                 }
 
-                // Owner chat list — every active client conversation.
+                // Owner/Employee client chat list — every active client conversation for this shop.
                 composable(NavRoutes.OWNER_CLIENT_CHAT_LIST) {
-                    com.duka.phase3.ui.OwnerClientChatListScreen(
-                        repository = phase3Repository,
-                        service = clientChatService,
-                        onBack = { navController.popBackStack() },
-                        onOpenConversation = { shopId, _, clientUserId ->
-                            navController.navigate(
-                                NavRoutes.clientChatRoute(shopId, clientUserId, "owner")
-                            )
-                        }
-                    )
+                    if (sessionState.currentRole != "owner" && sessionState.currentRole != "employee") {
+                        LaunchedEffect(Unit) { navController.navigate(NavRoutes.LOGIN) { popUpTo(0) { inclusive = true } } }
+                    } else {
+                        com.duka.phase3.ui.OwnerClientChatListScreen(
+                            repository = phase3Repository,
+                            service = clientChatService,
+                            onBack = { navController.popBackStack() },
+                            onOpenConversation = { shopId, _, clientUserId ->
+                                navController.navigate(
+                                    NavRoutes.clientChatRoute(
+                                        shopId,
+                                        clientUserId,
+                                        sessionState.currentRole ?: "owner"
+                                    )
+                                )
+                            },
+                            sessionManager = sessionManager,
+                            employeeRepository = employeeRepository
+                        )
+                    }
                 }
 
                 // === PHASE 4 ROUTES ===

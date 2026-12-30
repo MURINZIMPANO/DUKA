@@ -113,7 +113,10 @@ fun SharedSettingsScreen(
     employeeRepository: com.duka.app.data.repository.EmployeeRepository? = null,
     onBack: () -> Unit,
     onNavigateToSuggestionsHistory: () -> Unit = {},
-    onNavigateToDataPrivacy: () -> Unit = {}
+    onNavigateToDataPrivacy: () -> Unit = {},
+    onLogout: () -> Unit = {},
+    sessionViewModel: com.duka.app.viewmodel.SessionViewModel? = null,
+    productCatalogSync: com.duka.phase3.sync.ProductCatalogSync? = null
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -133,8 +136,14 @@ fun SharedSettingsScreen(
     val anonymousFeedback by viewModel.anonymousFeedback.collectAsState()
     val saleConfirmationSound by viewModel.saleConfirmationSound.collectAsState()
 
-    // Business name for employee
-    val business by businessRepository.getActiveBusiness().collectAsState(initial = null)
+    // Business name for employee and motto for owner (session-scoped only)
+    val business by businessRepository.getSessionBusiness().collectAsState(initial = null)
+    var mottoDraft by remember { mutableStateOf("") }
+    var mottoStatus by remember { mutableStateOf<String?>(null) }
+    var mottoSaving by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(business?.id, business?.motto) {
+        mottoDraft = business?.motto.orEmpty()
+    }
 
     // Employee code (from session user name — stored as name during login)
     val employeeCode = userName
@@ -149,6 +158,7 @@ fun SharedSettingsScreen(
 
     // Dialogs
     var showLogoutDialog by remember { mutableStateOf(false) }
+    var showAccountSwitcherSheet by remember { mutableStateOf(false) }
     var showDeleteAccountStep1 by remember { mutableStateOf(false) }
     var showDeleteAccountStep2 by remember { mutableStateOf(false) }
     var deleteConfirmText by remember { mutableStateOf("") }
@@ -217,6 +227,72 @@ fun SharedSettingsScreen(
                         showEditProfileSheet = true
                     }
                 )
+            }
+
+            item {
+                SettingsRow(
+                    icon = Icons.Outlined.AccountCircle,
+                    title = "Switch account",
+                    subtitle = "Switch between saved profiles (Owner, Employee, Client)",
+                    onClick = {
+                        showAccountSwitcherSheet = true
+                    }
+                )
+            }
+
+            if (isOwner) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = White)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Shop motto", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
+                            Text(
+                                "Displayed on Explore and your public shop profile.",
+                                style = MaterialTheme.typography.bodySmall.copy(color = OnSurfaceVariant)
+                            )
+                            OutlinedTextField(
+                                value = mottoDraft,
+                                onValueChange = { mottoDraft = it.take(120); mottoStatus = null },
+                                placeholder = { Text("e.g. Fresh quality, fair prices every day") },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                maxLines = 2,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Forest,
+                                    unfocusedBorderColor = Mist
+                                )
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    enabled = !mottoSaving && business != null && mottoDraft.trim() != business?.motto.orEmpty(),
+                                    onClick = {
+                                        val biz = business ?: return@TextButton
+                                        mottoSaving = true
+                                        mottoStatus = null
+                                        scope.launch {
+                                            runCatching {
+                                                businessRepository.updateMotto(biz.id, mottoDraft)
+                                                if (productCatalogSync != null) productCatalogSync.pushMottoAsync(biz.id)
+                                            }.onSuccess {
+                                                mottoStatus = if (com.duka.phase3.sync.SupabaseConfig.IS_CONFIGURED) "Saved and synced" else "Saved on this device"
+                                            }.onFailure {
+                                                mottoStatus = "Saved locally — sync failed: ${it.message}"
+                                            }
+                                            mottoSaving = false
+                                        }
+                                    }
+                                ) { Text("Save motto", color = Forest, fontWeight = FontWeight.Bold) }
+                                if (mottoStatus != null) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(mottoStatus!!, style = MaterialTheme.typography.labelSmall.copy(color = Forest))
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (isEmployee) {
@@ -671,7 +747,7 @@ fun SharedSettingsScreen(
                 TextButton(onClick = {
                     showLogoutDialog = false
                     viewModel.logout {
-                        // Navigation is handled by the caller observing session state
+                        onLogout()
                     }
                 }) {
                     Text("Log out", color = Clay)
@@ -735,9 +811,6 @@ fun SharedSettingsScreen(
                 TextButton(
                     onClick = {
                         showDeleteAccountStep2 = false
-                        // Hard deletion of Room data deferred to a background cleanup job
-                        // in a future phase — user cannot log back in but data remains locally
-                        // until the device is cleared.
                         viewModel.deleteAccount {}
                     },
                     enabled = deleteConfirmText == "DELETE"
@@ -749,6 +822,52 @@ fun SharedSettingsScreen(
                 TextButton(onClick = { showDeleteAccountStep2 = false }) {
                     Text("Cancel")
                 }
+            }
+        )
+    }
+
+    // Account Switcher Bottom Sheet
+    if (showAccountSwitcherSheet) {
+        val sessionUi = sessionViewModel?.uiState?.collectAsState()
+        val savedAccounts = sessionViewModel?.savedAccounts?.collectAsState(initial = emptyList())
+        var switchError by remember { mutableStateOf<String?>(null) }
+        val epochAtOpen = remember { sessionUi?.value?.sessionEpoch }
+        androidx.compose.runtime.LaunchedEffect(sessionUi?.value?.sessionEpoch) {
+            if (sessionUi?.value?.sessionEpoch != epochAtOpen) {
+                showAccountSwitcherSheet = false
+            }
+        }
+        AccountSwitcherSheet(
+            currentRole = sessionUi?.value?.currentRole ?: role,
+            currentUserName = sessionUi?.value?.currentUserName ?: userName,
+            currentUserId = sessionUi?.value?.currentUser?.id ?: 0L,
+            currentBusinessId = sessionUi?.value?.currentBusinessId ?: businessId,
+            savedAccounts = savedAccounts?.value ?: emptyList(),
+            switchError = switchError ?: sessionUi?.value?.error,
+            onDismiss = { showAccountSwitcherSheet = false },
+            onSelectAccount = { target ->
+                val svm = sessionViewModel
+                if (svm != null) {
+                    switchError = null
+                    svm.switchAccount(target, onError = { msg -> switchError = msg })
+                }
+            },
+            onRemoveAccount = { target ->
+                val svm = sessionViewModel ?: return@AccountSwitcherSheet
+                scope.launch {
+                    svm.removeSavedAccount(target)
+                    if (target.userId == (sessionUi?.value?.currentUser?.id ?: 0L) &&
+                        target.role == (sessionUi?.value?.currentRole ?: role)
+                    ) {
+                        showAccountSwitcherSheet = false
+                        viewModel.logout { onLogout() }
+                    }
+                }
+            },
+            onAddAnotherAccount = {
+                showAccountSwitcherSheet = false
+                val svm = sessionViewModel
+                if (svm != null) svm.addAnotherAccount() else viewModel.logout { onLogout() }
             }
         )
     }
@@ -873,6 +992,135 @@ private fun SwitchRow(
                     uncheckedTrackColor = Mist
                 )
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AccountSwitcherSheet(
+    currentRole: String,
+    currentUserName: String,
+    currentUserId: Long,
+    currentBusinessId: Long,
+    savedAccounts: List<com.duka.app.data.session.SavedAccount>,
+    switchError: String?,
+    onDismiss: () -> Unit,
+    onSelectAccount: (com.duka.app.data.session.SavedAccount) -> Unit,
+    onRemoveAccount: (com.duka.app.data.session.SavedAccount) -> Unit,
+    onAddAnotherAccount: () -> Unit
+) {
+    fun isActive(a: com.duka.app.data.session.SavedAccount): Boolean =
+        (currentUserId > 0L && a.userId == currentUserId && a.role == currentRole && a.businessId == currentBusinessId)
+
+    val effectiveAccounts = remember(savedAccounts, currentUserId, currentBusinessId, currentRole) {
+        val list = savedAccounts.toMutableList()
+        if (currentUserId > 0L && list.none { isActive(it) }) {
+            list.add(0, com.duka.app.data.session.SavedAccount(currentUserId, currentBusinessId, currentRole, currentUserName))
+        }
+        list.sortedWith(compareByDescending<com.duka.app.data.session.SavedAccount> { isActive(it) }.thenBy { it.userName })
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                "Switch Account",
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+            )
+            Text(
+                "Switch instantly between accounts saved on this device.",
+                style = MaterialTheme.typography.bodyMedium.copy(color = OnSurfaceVariant)
+            )
+
+            if (switchError != null) {
+                Text(switchError, color = Clay, style = MaterialTheme.typography.bodySmall)
+            }
+
+            effectiveAccounts.forEach { account ->
+                val active = isActive(account)
+                val label = when (account.role) {
+                    "owner" -> "Owner"
+                    "employee" -> "Employee"
+                    "client" -> "Client"
+                    else -> account.role.replaceFirstChar { it.uppercase() }
+                }
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (!active) onSelectAccount(account) else onDismiss()
+                        },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (active) Forest.copy(alpha = 0.1f) else White
+                    ),
+                    border = androidx.compose.foundation.BorderStroke(
+                        if (active) 1.5.dp else 1.dp,
+                        if (active) Forest else Mist
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Outlined.AccountCircle,
+                            contentDescription = null,
+                            tint = if (active) Forest else OnSurfaceVariant,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                account.userName.ifBlank { "Account #${account.userId}" },
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                "$label${if (account.phoneOrEmail.isNotBlank()) " • ${account.phoneOrEmail}" else ""}",
+                                style = MaterialTheme.typography.bodySmall.copy(color = OnSurfaceVariant)
+                            )
+                        }
+                        if (active) {
+                            Text("✓ Active", style = MaterialTheme.typography.labelSmall.copy(color = Forest, fontWeight = FontWeight.Bold))
+                        } else {
+                            TextButton(onClick = { onRemoveAccount(account) }) {
+                                Text("Remove", color = Clay, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onAddAnotherAccount() },
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = White),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Mist)
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.AccountCircle, contentDescription = null, tint = Forest, modifier = Modifier.size(32.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Add another account", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
+                        Text("Sign in to a new account — saved profiles stay available here", style = MaterialTheme.typography.bodySmall.copy(color = OnSurfaceVariant))
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }

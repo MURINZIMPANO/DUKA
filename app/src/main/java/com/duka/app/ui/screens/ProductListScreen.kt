@@ -52,10 +52,11 @@ fun ProductListScreen(
     businessRepository: BusinessRepository,
     productRepository: ProductRepository,
     productAlertRepository: ProductAlertRepository? = null,
+    sessionManager: com.duka.app.data.session.SessionManager? = null,
     onNavigateToAddProduct: () -> Unit,
     onNavigateToEditProduct: (Long) -> Unit = {}
 ) {
-    val business by businessRepository.getActiveBusiness().collectAsState(initial = null)
+    val business by businessRepository.getSessionBusiness().collectAsState(initial = null)
     val businessId = business?.id ?: 0L
 
     // Search query state
@@ -85,28 +86,37 @@ fun ProductListScreen(
     // Delete state
     var productToDelete by remember { mutableStateOf<com.duka.app.data.local.entity.Product?>(null) }
 
-    // === Phase 3: Category quick-start offer (additive) ===
-    // Shown once per session when the shop has NO products and its category has
-    // a starter template. Declining inserts nothing; existing behaviour otherwise.
+    // === One-Time Product Quick Start ===
+    val hasHandledQuickStart by sessionManager?.hasHandledQuickStart?.collectAsState(initial = false)
+        ?: remember { mutableStateOf(false) }
+
     var showQuickStart by remember { mutableStateOf(false) }
     var quickStartChecked by remember { mutableStateOf(false) }
-    LaunchedEffect(allProducts.isEmpty(), business?.type) {
-        if (allProducts.isEmpty() && !business?.type.isNullOrBlank() && !quickStartChecked) {
+
+    LaunchedEffect(allProducts.isEmpty(), business?.type, hasHandledQuickStart) {
+        if (!hasHandledQuickStart && allProducts.isEmpty() && !business?.type.isNullOrBlank() && !quickStartChecked) {
             quickStartChecked = true
             if (com.duka.phase3.data.CategoryTemplates.hasTemplate(business?.type ?: "")) {
                 showQuickStart = true
             }
         }
+        if (allProducts.isNotEmpty() && !hasHandledQuickStart) {
+            sessionManager?.markQuickStartHandled()
+        }
     }
-    if (showQuickStart && businessId > 0L) {
+
+    if (showQuickStart && !hasHandledQuickStart && businessId > 0L) {
         com.duka.phase3.ui.CategoryQuickStartDialog(
             category = business?.type ?: "",
             businessId = businessId,
             productRepository = productRepository,
-            onDismiss = { showQuickStart = false }
+            sessionManager = sessionManager,
+            onDismiss = {
+                showQuickStart = false
+            }
         )
     }
-    // === End Phase 3 hook ===
+    // === End One-Time Product Quick Start ===
 
     val filteredProducts = remember(allProducts, searchQuery, selectedCategory) {
         allProducts.filter { product ->
@@ -301,6 +311,17 @@ fun ProductListScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    if (product.imageUri.isNotBlank()) {
+                                        coil.compose.AsyncImage(
+                                            model = if (product.imageUri.startsWith("http")) product.imageUri else java.io.File(product.imageUri),
+                                            contentDescription = product.name,
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(52.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             product.name,

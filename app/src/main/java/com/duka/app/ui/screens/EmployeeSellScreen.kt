@@ -89,9 +89,12 @@ fun EmployeeSellScreen(
     employeeName: String = "Employee",
     onLogout: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
-    onNavigateToNotifications: () -> Unit = {}
+    onNavigateToNotifications: () -> Unit = {},
+    employeeRepository: com.duka.app.data.repository.EmployeeRepository? = null,
+    stockAdjustmentRepository: com.duka.app.data.repository.StockAdjustmentRepository? = null,
+    userDao: com.duka.app.data.local.dao.UserDao? = null
 ) {
-    val business by businessRepository.getActiveBusiness().collectAsState(initial = null)
+    val business by businessRepository.getSessionBusiness().collectAsState(initial = null)
     val scope = rememberCoroutineScope()
     var searchQuery by remember { mutableStateOf("") }
     var showSoldConfirmation by remember { mutableStateOf<String?>(null) }
@@ -240,14 +243,45 @@ fun EmployeeSellScreen(
 
                                                 val sold = productRepository.decrementStock(product.id)
                                                 if (sold) {
-                                                    val saleId = saleRepository.createSale(
+                                                    val empRow = if (employeeUserId > 0L && employeeRepository != null) {
+                                                        employeeRepository.getByUserAndBusiness(employeeUserId, businessId)
+                                                    } else null
+                                                    saleRepository.createSale(
                                                         Sale(
                                                             productId = product.id,
                                                             businessId = businessId,
                                                             amount = product.price,
-                                                            source = "employee"
+                                                            source = "employee",
+                                                            employeeId = empRow?.id ?: 0L
                                                         )
                                                     )
+                                                    stockAdjustmentRepository?.create(
+                                                        com.duka.app.data.local.entity.StockAdjustment(
+                                                            productId = product.id,
+                                                            businessId = businessId,
+                                                            delta = -1,
+                                                            reason = "sale"
+                                                        )
+                                                    )
+                                                    if (empRow != null && employeeRepository != null) {
+                                                        employeeRepository.updateLastSeenAt(empRow.id, System.currentTimeMillis())
+                                                    }
+                                                    if (appNotificationRepository != null && userDao != null) {
+                                                        val ownerId = userDao.getOwnerByBusiness(businessId)?.id ?: 0L
+                                                        if (ownerId > 0L && ownerId != employeeUserId) {
+                                                            appNotificationRepository.createDeduplicated(
+                                                                com.duka.app.data.local.entity.AppNotification(
+                                                                    userId = ownerId,
+                                                                    businessId = businessId,
+                                                                    type = "employee_sale",
+                                                                    title = "Sale by $employeeName",
+                                                                    body = "${product.name} — RWF ${currencyFormat.format(product.price)}",
+                                                                    actionRoute = "edit_product/${product.id}",
+                                                                    createdAt = System.currentTimeMillis()
+                                                                )
+                                                            )
+                                                        }
+                                                    }
                                                     showSoldConfirmation = "${product.name} — RWF ${currencyFormat.format(product.price)}"
                                                 } else {
                                                     // Revert on failure

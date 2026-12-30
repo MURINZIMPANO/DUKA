@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,13 +15,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
@@ -32,6 +38,7 @@ import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -113,7 +120,18 @@ fun RegisterScreen(
         district: String
     ) -> Unit,
     onCreateClientAccount: ((fullName: String, phoneOrEmail: String, password: String, language: String) -> Unit)? = null,
-    onGoToLogin: () -> Unit
+    onGoToLogin: () -> Unit,
+    onCreateAccountWithMotto: ((
+        ownerName: String,
+        phoneOrEmail: String,
+        password: String,
+        businessName: String,
+        businessType: String,
+        employeeCount: Int,
+        language: String,
+        district: String,
+        motto: String
+    ) -> Unit)? = null
 ) {
     // Common identity fields
     var ownerName by remember { mutableStateOf("") }
@@ -124,9 +142,11 @@ fun RegisterScreen(
     // Business fields (owner only)
     var businessName by remember { mutableStateOf("") }
     var selectedType by remember { mutableStateOf("") }
+    var customType by remember { mutableStateOf("") }
     var employeeCount by remember { mutableIntStateOf(1) }
     var language by remember { mutableStateOf("English") }
     var district by remember { mutableStateOf("") }
+    var motto by remember { mutableStateOf("") }
 
     // Dropdown states
     var typeExpanded by remember { mutableStateOf(false) }
@@ -152,7 +172,9 @@ fun RegisterScreen(
         ownerName.isNotBlank() && phoneOrEmail.isNotBlank() &&
                 password.isNotBlank() && confirmPassword.isNotBlank() &&
                 passwordMatch && passwordStrong &&
-                businessName.isNotBlank() && selectedType.isNotBlank() && district.isNotBlank()
+                businessName.isNotBlank() && selectedType.isNotBlank() &&
+                (selectedType != "Other" || customType.isNotBlank()) &&
+                district.isNotBlank()
     }
 
     var hasAppeared by remember { mutableStateOf(false) }
@@ -172,11 +194,33 @@ fun RegisterScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Spacer(modifier = Modifier.height(32.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onGoToLogin) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = Forest
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = stringResource(R.string.register_back_to_login),
+                    style = MaterialTheme.typography.bodyMedium.copy(color = Forest, fontWeight = FontWeight.SemiBold),
+                    modifier = Modifier.clickable { onGoToLogin() }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
 
             // Header
             AnimatedVisibility(
@@ -417,6 +461,42 @@ fun RegisterScreen(
                     }
                 }
 
+                // Custom Business Type Input field when "Other" is selected
+                if (selectedType == "Other") {
+                    OutlinedTextField(
+                        value = customType,
+                        onValueChange = { customType = it },
+                        label = { Text("Specify Custom Business Type") },
+                        placeholder = { Text("e.g. Electronics, Hardware, Salon") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Forest,
+                            unfocusedBorderColor = Mist,
+                            focusedContainerColor = White,
+                            unfocusedContainerColor = White
+                        )
+                    )
+                }
+
+                OutlinedTextField(
+                    value = motto,
+                    onValueChange = { motto = it.take(120) },
+                    label = { Text("Shop motto (optional)") },
+                    placeholder = { Text("e.g. Fresh quality, fair prices every day") },
+                    supportingText = { Text("Shown to shoppers on your shop profile and Explore card") },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Forest,
+                        unfocusedBorderColor = Mist,
+                        focusedContainerColor = White,
+                        unfocusedContainerColor = White
+                    )
+                )
+
                 // Employee count stepper
                 Text(stringResource(R.string.register_employee_count), style = MaterialTheme.typography.labelLarge)
                 Row(
@@ -503,16 +583,31 @@ fun RegisterScreen(
                             language
                         )
                     } else {
-                        onCreateAccount(
-                            ownerName.trim(),
-                            phoneOrEmail.trim(),
-                            password,
-                            businessName.trim(),
-                            selectedType,
-                            employeeCount,
-                            language,
-                            district
-                        )
+                        val finalType = if (selectedType == "Other") customType.trim() else selectedType
+                        if (onCreateAccountWithMotto != null) {
+                            onCreateAccountWithMotto.invoke(
+                                ownerName.trim(),
+                                phoneOrEmail.trim(),
+                                password,
+                                businessName.trim(),
+                                finalType,
+                                employeeCount,
+                                language,
+                                district,
+                                motto.trim()
+                            )
+                        } else {
+                            onCreateAccount(
+                                ownerName.trim(),
+                                phoneOrEmail.trim(),
+                                password,
+                                businessName.trim(),
+                                finalType,
+                                employeeCount,
+                                language,
+                                district
+                            )
+                        }
                     }
                 },
                 enabled = isValid && !isLoading

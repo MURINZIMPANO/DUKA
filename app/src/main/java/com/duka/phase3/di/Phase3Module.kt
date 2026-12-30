@@ -47,21 +47,45 @@ object Phase3Module {
         productRepository: com.duka.app.data.repository.ProductRepository,
         saleRepository: com.duka.app.data.repository.SaleRepository,
         exploreShopDao: ExploreShopDao,
-        client: SupabaseRestClient
+        client: SupabaseRestClient,
+        productCatalogSync: com.duka.phase3.sync.ProductCatalogSync
     ): ExploreSyncService = ExploreSyncService(
         businessRepository = businessRepository,
         productRepository = productRepository,
         saleRepository = saleRepository,
         exploreShopDao = exploreShopDao,
-        client = client
+        client = client,
+        productCatalogSync = productCatalogSync
     )
 
     @Provides
     @Singleton
     fun provideClientChatService(
         dao: ClientChatMessageDao,
-        client: SupabaseRestClient
-    ): ClientChatService = ClientChatService(dao, client)
+        client: SupabaseRestClient,
+        sessionManager: com.duka.app.data.session.SessionManager,
+        mediaStorage: com.duka.app.data.media.MediaStorage,
+        notificationRepository: com.duka.app.data.repository.AppNotificationRepository,
+        userDao: com.duka.app.data.local.dao.UserDao,
+        employeeDao: com.duka.app.data.local.dao.EmployeeDao,
+        businessDao: com.duka.app.data.local.dao.BusinessDao,
+        realtime: com.duka.phase3.sync.SupabaseRealtimeClient
+    ): ClientChatService = ClientChatService(
+        dao = dao,
+        client = client,
+        sessionManager = sessionManager,
+        mediaStorage = mediaStorage,
+        notificationRepository = notificationRepository,
+        userDao = userDao,
+        employeeDao = employeeDao,
+        businessDao = businessDao,
+        realtime = realtime
+    )
+
+    @Provides
+    @Singleton
+    fun provideSupabaseRealtimeClient(): com.duka.phase3.sync.SupabaseRealtimeClient =
+        com.duka.phase3.sync.SupabaseRealtimeClient()
 
     @Provides
     @Singleton

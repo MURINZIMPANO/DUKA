@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -88,8 +89,10 @@ fun EditProductScreen(
     businessId: Long,
     productRepository: ProductRepository,
     stockAdjustmentRepository: StockAdjustmentRepository,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    mediaStorage: com.duka.app.data.media.MediaStorage? = null
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var product by remember { mutableStateOf<Product?>(null) }
     var name by remember { mutableStateOf("") }
@@ -101,8 +104,72 @@ fun EditProductScreen(
     var lowStockThreshold by remember { mutableIntStateOf(5) }
     var isSaved by remember { mutableStateOf(false) }
     var isHighlighted by remember { mutableStateOf(false) }
+    var imageUri by remember { mutableStateOf("") }
+    var cameraFilePath by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var photoError by remember { mutableStateOf<String?>(null) }
 
-    // Load product data
+    val cameraLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.TakePicture()
+    ) { success ->
+        val path = cameraFilePath
+        if (success && path.isNotBlank() && java.io.File(path).exists()) {
+            imageUri = path
+            photoError = null
+        } else if (path.isNotBlank()) {
+            java.io.File(path).delete()
+        }
+    }
+    val permissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted && mediaStorage != null) {
+            val outFile = mediaStorage.createCameraOutputFile("camera")
+            cameraFilePath = outFile.absolutePath
+            cameraLauncher.launch(
+                androidx.core.content.FileProvider.getUriForFile(
+                    context, context.packageName + ".fileprovider", outFile
+                )
+            )
+        } else if (!granted) {
+            photoError = "Camera permission is required to take photos"
+        }
+    }
+    val galleryLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null && mediaStorage != null) {
+            scope.launch {
+                val stored = mediaStorage.persistFromUri(uri, "product_images")
+                if (stored != null) {
+                    imageUri = stored.localPath
+                    photoError = null
+                } else {
+                    photoError = "Could not load the selected image"
+                }
+            }
+        }
+    }
+    fun launchProductCamera() {
+        if (mediaStorage == null) {
+            photoError = "Photo storage is unavailable"
+            return
+        }
+        if (androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.CAMERA
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            val outFile = mediaStorage.createCameraOutputFile("camera")
+            cameraFilePath = outFile.absolutePath
+            cameraLauncher.launch(
+                androidx.core.content.FileProvider.getUriForFile(
+                    context, context.packageName + ".fileprovider", outFile
+                )
+            )
+        } else {
+            permissionLauncher.launch(android.Manifest.permission.CAMERA)
+        }
+    }
+
     LaunchedEffect(productId) {
         product = productRepository.getProductById(productId)
         product?.let { p ->
@@ -112,6 +179,7 @@ fun EditProductScreen(
             stockQuantity = p.stockQuantity
             selectedCategory = p.category
             lowStockThreshold = p.lowStockThreshold
+            imageUri = p.imageUri
         }
     }
 
@@ -166,6 +234,59 @@ fun EditProductScreen(
         ) {
             item {
                 Spacer(modifier = Modifier.height(8.dp))
+
+                androidx.compose.material3.Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = White)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("Product Photo", color = Ink, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        if (imageUri.isNotBlank()) {
+                            coil.compose.AsyncImage(
+                                model = when {
+                                    imageUri.startsWith("http") || imageUri.startsWith("android.resource://") -> imageUri
+                                    else -> java.io.File(imageUri)
+                                },
+                                contentDescription = "Product photo",
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(160.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            androidx.compose.material3.TextButton(onClick = { launchProductCamera() }) {
+                                Text("Take photo", color = Forest)
+                            }
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    galleryLauncher.launch(
+                                        androidx.activity.result.PickVisualMediaRequest(
+                                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                                        )
+                                    )
+                                }
+                            ) { Text("Gallery", color = Forest) }
+                            if (imageUri.isNotBlank()) {
+                                androidx.compose.material3.TextButton(onClick = { imageUri = "" }) {
+                                    Text("Remove", color = androidx.compose.ui.graphics.Color(0xFF8B3A2B))
+                                }
+                            }
+                        }
+                        if (photoError != null) {
+                            Text(photoError!!, color = androidx.compose.ui.graphics.Color(0xFF8B3A2B), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
 
                 // Name field
                 OutlinedTextField(
@@ -371,7 +492,8 @@ fun EditProductScreen(
                                         costPrice = costValue,
                                         stockQuantity = stockQuantity,
                                         category = selectedCategory,
-                                        lowStockThreshold = lowStockThreshold
+                                        lowStockThreshold = lowStockThreshold,
+                                        imageUri = imageUri
                                     )
                                 )
 

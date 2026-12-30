@@ -41,7 +41,8 @@ class ExploreSyncService(
     private val productRepository: ProductRepository,
     private val saleRepository: SaleRepository,
     private val exploreShopDao: ExploreShopDao,
-    private val client: SupabaseRestClient = SupabaseRestClient()
+    private val client: SupabaseRestClient = SupabaseRestClient(),
+    private val productCatalogSync: ProductCatalogSync? = null
 ) {
     data class SyncState(
         val inProgress: Boolean = false,
@@ -88,13 +89,14 @@ class ExploreSyncService(
      * Returns null on success, or a human-readable error string.
      */
     private suspend fun pushOwnShop(): String? {
-        val business = businessRepository.getActiveBusinessOnce() ?: return null // fresh install, nothing to push
+        val business = businessRepository.getSessionBusinessOnce() ?: return null // no shop session (client / fresh install)
         val products = productRepository.getAllActiveByBusiness(business.id)
         val shopRemoteId = stableShopUuid(business.id, business.createdAt)
 
         val avgPrice = if (products.isEmpty()) 0.0 else products.sumOf { it.price } / products.size
         val velocity = salesVelocityPerDay(business.id)
 
+        // cover_url intentionally omitted when blank so merge-duplicates never clobbers an existing cover photo.
         val shopPayload = buildJsonObject {
             put("id", shopRemoteId)
             put("name", business.name)
@@ -105,14 +107,30 @@ class ExploreSyncService(
             put("product_count", products.size)
             put("registered_at", isoUtc(business.createdAt))
             put("registered_at_millis", business.createdAt)
-            put("cover_url", "")
+            if (business.motto.isNotBlank()) put("motto", business.motto)
         }
 
-        // Upsert on id conflict (idempotent — repeated pushes update, not duplicate).
-        val shopRes = client.post("shops", json.encodeToString(JsonObject.serializer(), shopPayload))
-        if (shopRes is SupabaseRestClient.Result.Failure) return "Profile not yet synced: ${shopRes.message}"
+        val shopRes = client.post(
+            table = "shops",
+            bodyJson = json.encodeToString(JsonObject.serializer(), shopPayload),
+            preferReturn = "minimal",
+            mergeDuplicates = true
+        )
+        if (shopRes is SupabaseRestClient.Result.Failure) {
+            if (SupabaseRestClient.isMissingColumnError(shopRes.message)) {
+                val minimal = JsonObject(shopPayload.filterKeys { it != "motto" })
+                val retry = client.post(
+                    table = "shops",
+                    bodyJson = json.encodeToString(JsonObject.serializer(), minimal),
+                    preferReturn = "minimal",
+                    mergeDuplicates = true
+                )
+                if (retry is SupabaseRestClient.Result.Failure) return "Profile not yet synced: ${retry.message}"
+            } else {
+                return "Profile not yet synced: ${shopRes.message}"
+            }
+        }
 
-        // Push catalog (public fields only: name, price, category).
         if (products.isNotEmpty()) {
             val catalog = products.map { p ->
                 buildJsonObject {
@@ -123,12 +141,17 @@ class ExploreSyncService(
                 }
             }
             val catalogRes = client.post(
-                "shop_products",
-                json.encodeToString(kotlinx.serialization.builtins.ListSerializer(JsonObject.serializer()), catalog),
-                preferReturn = "params=resolution=merge-duplicates"
+                table = "shop_products",
+                bodyJson = json.encodeToString(kotlinx.serialization.builtins.ListSerializer(JsonObject.serializer()), catalog),
+                preferReturn = "minimal",
+                onConflict = "shop_id,name",
+                mergeDuplicates = true
             )
             if (catalogRes is SupabaseRestClient.Result.Failure) {
                 return "Catalog not yet synced: ${catalogRes.message}"
+            }
+            productCatalogSync?.let { sync ->
+                for (p in products) sync.pushCatalogItem(shopRemoteId, p)
             }
         }
         return null
@@ -151,20 +174,25 @@ class ExploreSyncService(
             val shops = client.parseArray(res.body).mapNotNull { el ->
                 val o = el.jsonObject
                 try {
+                    val remoteId = o.str("id")
+                    val existing = exploreShopDao.getById(remoteId)
                     ExploreShop(
-                        remoteId = o.str("id"),
+                        remoteId = remoteId,
                         name = o.str("name"),
                         category = o.str("category"),
                         district = o.str("district"),
-                        coverImageUrl = o.str("cover_url"),
+                        coverImageUrl = o.str("cover_url").ifBlank { existing?.coverImageUrl ?: "" },
                         ratingAverage = o.dbl("rating_average"),
                         ratingCount = o.intOrNull("rating_count"),
                         avgPrice = o.dbl("avg_price"),
                         salesVelocity = o.dbl("sales_velocity"),
                         productCount = o.intOrNull("product_count"),
                         registeredAt = o.longOrNull("registered_at_millis"),
-                        isFlagged = false,
-                        syncedAt = System.currentTimeMillis()
+                        isFlagged = existing?.isFlagged ?: false,
+                        syncedAt = System.currentTimeMillis(),
+                        motto = o.str("motto"),
+                        details = o.str("details"),
+                        phone = o.str("phone")
                     )
                 } catch (_: Exception) {
                     null // malformed row — skip rather than crash the whole cache refresh

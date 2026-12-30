@@ -40,7 +40,8 @@ data class ClientPurchase(
     val clientUserId: Long,
     val timestamp: Long,
     val pendingPush: Boolean,
-    val importedSaleId: Long     // owner device only; 0 = not imported yet
+    val importedSaleId: Long,    // owner device only; 0 = not imported yet
+    val category: String = ""
 )
 
 @Dao
@@ -58,6 +59,12 @@ interface ClientPurchaseDao {
     /** Locally-created purchases not yet confirmed by the backend. */
     @Query("SELECT * FROM client_purchases WHERE pendingPush = 1")
     suspend fun pendingAll(): List<ClientPurchase>
+
+    @Query("SELECT * FROM client_purchases WHERE shopRemoteId = :shopRemoteId AND importedSaleId = 0")
+    suspend fun getUnimportedForShop(shopRemoteId: String): List<ClientPurchase>
+
+    @Query("SELECT * FROM client_purchases WHERE clientUserId = :clientUserId ORDER BY timestamp DESC")
+    fun observeByClient(clientUserId: Long): Flow<List<ClientPurchase>>
 
     @Query("UPDATE client_purchases SET pendingPush = 0 WHERE remoteId = :remoteId")
     suspend fun confirmPush(remoteId: String)

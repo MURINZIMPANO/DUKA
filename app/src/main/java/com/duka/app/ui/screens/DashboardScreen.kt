@@ -95,6 +95,8 @@ fun DashboardScreen(
     saleRepository: SaleRepository,
     employeeRepository: EmployeeRepository? = null,
     productAlertRepository: com.duka.app.data.repository.ProductAlertRepository? = null,
+    clientChatMessageDao: com.duka.app.data.local.dao.ClientChatMessageDao? = null,
+    issueReportDao: com.duka.app.data.local.dao.IssueReportDao? = null,
     onNavigateToAddProduct: () -> Unit,
     onNavigateToTax: () -> Unit,
     onNavigateToVoiceAdd: () -> Unit,
@@ -102,7 +104,7 @@ fun DashboardScreen(
     onNavigateToAlerts: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {}
 ) {
-    val business by businessRepository.getActiveBusiness().collectAsState(initial = null)
+    val business by businessRepository.getSessionBusiness().collectAsState(initial = null)
 
     // Time ranges
     val todayStart = remember {
@@ -135,9 +137,47 @@ fun DashboardScreen(
     val activeEmployeeCount by employeeRepository?.getActiveEmployeeCount(businessId)
         ?.collectAsState(initial = 0) ?: remember { mutableStateOf(0) }
 
-    // V6: Unread alert count for badge
+    // V6: Unread alert count for badge + real open issue reports
     val unreadAlertCount by productAlertRepository?.getUnreadCount(businessId)
         ?.collectAsState(initial = 0) ?: remember { mutableStateOf(0) }
+    val openIssueCount by issueReportDao?.getOpenCountByBusiness(businessId)
+        ?.collectAsState(initial = 0) ?: remember { mutableStateOf(0) }
+    val exceptionCount = unreadAlertCount + openIssueCount
+
+    // Real per-employee breakdown from today's attributed sales
+    var employeeSalesToday by remember { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
+    LaunchedEffect(businessId, todayStart, todayEnd, activeEmployeeCount) {
+        if (businessId > 0L && employeeRepository != null) {
+            val sales = runCatching { saleRepository.getSalesInRangeOnce(businessId, todayStart, todayEnd) }
+                .getOrDefault(emptyList())
+            val names = runCatching { employeeRepository.getEmployeesByBusinessOnce(businessId) }
+                .getOrDefault(emptyList())
+                .associate { it.id to it.name }
+            employeeSalesToday = sales.filter { it.employeeId > 0L }
+                .groupingBy { it.employeeId }
+                .eachCount()
+                .toList()
+                .sortedByDescending { it.second }
+                .map { (empId, count) -> (names[empId] ?: "Employee #$empId") to count }
+        } else {
+            employeeSalesToday = emptyList()
+        }
+    }
+
+    // Daily report: open customer chat threads for this shop (live).
+    var openCustomerChats by remember { mutableStateOf(0) }
+    LaunchedEffect(businessId, clientChatMessageDao) {
+        val biz = business
+        if (biz != null && clientChatMessageDao != null) {
+            val shopUuid = com.duka.phase3.sync.SupabaseRequestContext.shopUuidFor(biz.id, biz.createdAt)
+            while (true) {
+                openCustomerChats = runCatching {
+                    clientChatMessageDao.countOpenConversations(shopUuid)
+                }.getOrDefault(0)
+                kotlinx.coroutines.delay(10_000)
+            }
+        }
+    }
 
     // Look up product names for top products
     var productNames by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
@@ -192,6 +232,13 @@ fun DashboardScreen(
                                 color = White
                             )
                         )
+                        if (!business?.motto.isNullOrBlank()) {
+                            Text(
+                                text = business!!.motto,
+                                style = MaterialTheme.typography.labelSmall.copy(color = White.copy(alpha = 0.8f)),
+                                maxLines = 1
+                            )
+                        }
                     }
                 },
                 actions = {
@@ -350,15 +397,15 @@ fun DashboardScreen(
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 "RWF ${currencyFormat.format(monthIncome ?: 0.0)}",
-                                style = MaterialTheme.typography.headlineSmall.copy(
+                                style = MaterialTheme.typography.titleLarge.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = Forest
+                                    color = Ink
                                 )
                             )
                         }
                     }
 
-                    // Products sold today card
+                    // Today's Sales Count
                     Card(
                         modifier = Modifier
                             .weight(1f)
@@ -368,17 +415,146 @@ fun DashboardScreen(
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                stringResource(R.string.dashboard_products_sold),
+                                "Sales Today",
                                 style = MaterialTheme.typography.labelSmall.copy(color = OnSurfaceVariant)
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                "$todaySalesCount",
-                                style = MaterialTheme.typography.headlineSmall.copy(
+                                "$todaySalesCount orders",
+                                style = MaterialTheme.typography.titleLarge.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = Forest
+                                    color = Ink
                                 )
                             )
+                        }
+                    }
+                }
+            }
+
+            // Owner Daily Report Executive Section
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = White),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Mist)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Owner Daily Report",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = Ink
+                                )
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Forest.copy(alpha = 0.1f)
+                            ) {
+                                Text(
+                                    "Live • Today",
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    style = MaterialTheme.typography.labelSmall.copy(color = Forest, fontWeight = FontWeight.Bold)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Card(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                                colors = CardDefaults.cardColors(containerColor = Canvas)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text("Orders", style = MaterialTheme.typography.labelSmall.copy(color = OnSurfaceVariant))
+                                    Text("$todaySalesCount", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = Ink))
+                                }
+                            }
+
+                            Card(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                                colors = CardDefaults.cardColors(containerColor = Canvas)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text("Active Team", style = MaterialTheme.typography.labelSmall.copy(color = OnSurfaceVariant))
+                                    Text("$activeEmployeeCount members", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = Ink))
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Card(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                                colors = CardDefaults.cardColors(containerColor = Canvas)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text("Open Customer Chats", style = MaterialTheme.typography.labelSmall.copy(color = OnSurfaceVariant))
+                                    Text("$openCustomerChats open", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = Forest))
+                                }
+                            }
+
+                            Card(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                                colors = CardDefaults.cardColors(containerColor = Canvas)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text("Refunds & Exceptions", style = MaterialTheme.typography.labelSmall.copy(color = OnSurfaceVariant))
+                                    Text(
+                                        if (exceptionCount > 0) "$exceptionCount alerts" else "0 exceptions",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = Forest)
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Canvas,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Top Item Today:", style = MaterialTheme.typography.labelMedium.copy(color = OnSurfaceVariant))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                val topItemName = topProducts.firstOrNull()?.let { productNames[it.productId] }
+                                    ?: "No sales recorded yet today"
+                                Text(topItemName, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, color = Forest))
+                            }
+                        }
+
+                        if (employeeSalesToday.isNotEmpty()) {
+                            Text(
+                                "Team sales today",
+                                style = MaterialTheme.typography.labelMedium.copy(color = OnSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                            )
+                            employeeSalesToday.take(4).forEach { (name, count) ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(name, style = MaterialTheme.typography.bodySmall.copy(color = Ink))
+                                    Text("$count order${if (count != 1) "s" else ""}", style = MaterialTheme.typography.bodySmall.copy(color = Forest, fontWeight = FontWeight.SemiBold))
+                                }
+                            }
                         }
                     }
                 }

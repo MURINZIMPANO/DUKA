@@ -33,14 +33,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.NearMe
-import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Storefront
-import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
@@ -69,9 +70,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.duka.app.data.local.entity.Business
 import com.duka.app.data.repository.BusinessRepository
 import com.duka.app.data.repository.ShopRatingRepository
@@ -95,18 +99,50 @@ fun ClientDiscoverScreen(
     businessRepository: BusinessRepository,
     shopRatingRepository: ShopRatingRepository,
     onBusinessSelected: (Long) -> Unit,
+    onBack: (() -> Unit)? = null,
     onNavigateToProfile: (() -> Unit)? = null,
     onNavigateToSettings: (() -> Unit)? = null,
-    onLogout: (() -> Unit)? = null
+    onLogout: (() -> Unit)? = null,
+    phase3Repository: com.duka.phase3.data.Phase3Repository? = null,
+    onShopRemoteSelected: ((shopRemoteId: String, shopName: String) -> Unit)? = null
 ) {
-    val businesses by businessRepository.getActiveBusiness().let { flow ->
-        var list by remember { mutableStateOf<List<Business>>(emptyList()) }
-        LaunchedEffect(Unit) {
-            flow.collect { single ->
-                if (single != null) list = listOf(single)
-            }
+    var localBusinesses by remember { mutableStateOf<List<Business>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        localBusinesses = runCatching { businessRepository.getAllOnce() }.getOrDefault(emptyList())
+    }
+    val remoteShops by phase3Repository?.observeAllShops()?.collectAsState(initial = emptyList())
+        ?: remember { mutableStateOf(emptyList<com.duka.app.data.local.entity.ExploreShop>()) }
+
+    val entries = remember(localBusinesses, remoteShops) {
+        val remote = remoteShops.map { shop ->
+            DiscoverEntry(
+                key = "r:${shop.remoteId}",
+                name = shop.name,
+                category = shop.category,
+                district = shop.district,
+                motto = shop.motto,
+                coverImageUrl = shop.coverImageUrl,
+                rating = shop.ratingAverage,
+                ratingCount = shop.ratingCount,
+                businessId = null,
+                shopRemoteId = shop.remoteId
+            )
         }
-        remember { mutableStateOf(list) }
+        val local = localBusinesses.map { biz ->
+            DiscoverEntry(
+                key = "l:${biz.id}",
+                name = biz.name,
+                category = biz.type,
+                district = biz.district,
+                motto = biz.motto,
+                coverImageUrl = "",
+                rating = 0.0,
+                ratingCount = 0,
+                businessId = biz.id,
+                shopRemoteId = null
+            )
+        }
+        remote + local.filter { l -> remote.none { it.name.equals(l.name, ignoreCase = true) } }
     }
 
     var searchQuery by remember { mutableStateOf("") }
@@ -119,13 +155,13 @@ fun ClientDiscoverScreen(
         Triple("Top rated", Icons.Outlined.Star, true)
     )
 
-    val filteredBusinesses = businesses.filter { biz ->
-        searchQuery.isBlank() || biz.name.contains(searchQuery, ignoreCase = true)
+    val filteredBusinesses = entries.filter { entry ->
+        searchQuery.isBlank() || listOf(entry.name, entry.category, entry.district, entry.motto)
+            .any { it.contains(searchQuery.trim(), ignoreCase = true) }
     }.let { list ->
         when (selectedFilter) {
             "Nearby" -> list.sortedBy { MockDistanceCalculator.computeDistance(it.name) }
-            "Best price" -> list
-            "Top rated" -> list
+            "Top rated" -> list.sortedWith(compareByDescending<DiscoverEntry> { it.ratingCount > 0 }.thenByDescending { it.rating })
             else -> list
         }
     }
@@ -158,6 +194,17 @@ fun ClientDiscoverScreen(
                                 color = White,
                                 style = MaterialTheme.typography.headlineMedium
                             )
+                        }
+                    },
+                    navigationIcon = {
+                        if (onBack != null) {
+                            IconButton(onClick = onBack) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = White
+                                )
+                            }
                         }
                     },
                     actions = {
@@ -233,7 +280,13 @@ fun ClientDiscoverScreen(
 
                 // Business list
                 LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 16.dp,
+                        bottom = 96.dp // leave room above bottom navigation bar
+                    ),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     if (filteredBusinesses.isEmpty()) {
@@ -261,7 +314,7 @@ fun ClientDiscoverScreen(
                         }
                     }
 
-                    itemsIndexed(filteredBusinesses) { index, business ->
+                    itemsIndexed(filteredBusinesses) { index, entry ->
                         var visible by remember { mutableStateOf(false) }
                         LaunchedEffect(Unit) {
                             kotlinx.coroutines.delay((index * 40).toLong())
@@ -274,7 +327,13 @@ fun ClientDiscoverScreen(
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onBusinessSelected(business.id) },
+                                    .clickable {
+                                        if (entry.shopRemoteId != null && onShopRemoteSelected != null) {
+                                            onShopRemoteSelected(entry.shopRemoteId, entry.name)
+                                        } else {
+                                            entry.businessId?.let { onBusinessSelected(it) }
+                                        }
+                                    },
                                 shape = RoundedCornerShape(12.dp),
                                 colors = CardDefaults.cardColors(containerColor = White),
                                 elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
@@ -283,43 +342,69 @@ fun ClientDiscoverScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(16.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    if (entry.coverImageUrl.isNotBlank()) {
+                                        AsyncImage(
+                                            model = entry.coverImageUrl,
+                                            contentDescription = entry.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            business.name,
+                                            entry.name,
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
                                         )
-                                        // Mocked distance — see comment at top of file
+                                        if (entry.motto.isNotBlank()) {
+                                            Text(
+                                                entry.motto,
+                                                style = MaterialTheme.typography.bodySmall.copy(color = Forest),
+                                                maxLines = 1
+                                            )
+                                        }
                                         Text(
-                                            String.format("%.1f", MockDistanceCalculator.computeDistance(business.name)) + " km",
+                                            listOfNotNull(
+                                                entry.category.takeIf { it.isNotBlank() },
+                                                entry.district.takeIf { it.isNotBlank() },
+                                                String.format("%.1f", MockDistanceCalculator.computeDistance(entry.name)) + " km"
+                                            ).joinToString(" • "),
                                             style = MaterialTheme.typography.bodySmall.copy(color = OnSurfaceVariant)
                                         )
                                     }
-                                    // Star rating chip
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
-                                        color = Amber.copy(alpha = 0.1f)
+                                        color = if (entry.ratingCount > 0) Amber.copy(alpha = 0.1f) else Mist
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
-                                            Icon(
-                                                Icons.Filled.Star,
-                                                contentDescription = "Rating",
-                                                modifier = Modifier.size(16.dp),
-                                                tint = Amber
-                                            )
-                                            Text(
-                                                "4.2",
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    color = Amber,
-                                                    fontWeight = FontWeight.Bold
+                                            if (entry.ratingCount > 0) {
+                                                Icon(
+                                                    Icons.Filled.Star,
+                                                    contentDescription = "Rating",
+                                                    modifier = Modifier.size(16.dp),
+                                                    tint = Amber
                                                 )
-                                            )
+                                                Text(
+                                                    "%.1f".format(entry.rating),
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        color = Amber,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                )
+                                            } else {
+                                                Text(
+                                                    "New",
+                                                    style = MaterialTheme.typography.labelSmall.copy(color = OnSurfaceVariant)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -382,8 +467,21 @@ fun ClientDiscoverScreen(
                     Spacer(modifier = Modifier.width(16.dp))
                     Text("Log out", style = MaterialTheme.typography.bodyMedium.copy(color = Clay))
                 }
-                Spacer(modifier = Modifier.height(24.dp))
-            }
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }
+}
+
+private data class DiscoverEntry(
+    val key: String,
+    val name: String,
+    val category: String,
+    val district: String,
+    val motto: String,
+    val coverImageUrl: String,
+    val rating: Double,
+    val ratingCount: Int,
+    val businessId: Long?,
+    val shopRemoteId: String?
+)

@@ -36,7 +36,7 @@ object DatabaseModule {
             DukaDatabase::class.java,
             "duka.db"
         )
-            .addMigrations(DukaDatabase.MIGRATION_3_4, DukaDatabase.MIGRATION_4_5, DukaDatabase.MIGRATION_5_6, DukaDatabase.MIGRATION_6_7, DukaDatabase.MIGRATION_7_8)
+            .addMigrations(DukaDatabase.MIGRATION_3_4, DukaDatabase.MIGRATION_4_5, DukaDatabase.MIGRATION_5_6, DukaDatabase.MIGRATION_6_7, DukaDatabase.MIGRATION_7_8, DukaDatabase.MIGRATION_8_9)
             .build()
     }
 
@@ -76,14 +76,6 @@ object SessionModule {
         return context.dataStore
     }
 
-    @Provides
-    @Singleton
-    fun provideSessionManager(
-        dataStore: DataStore<Preferences>,
-        userDao: UserDao
-    ): SessionManager {
-        return SessionManager(dataStore, userDao)
-    }
 }
 
 @Module

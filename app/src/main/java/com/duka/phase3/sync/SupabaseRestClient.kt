@@ -15,12 +15,9 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
- * Phase 3 — Minimal Supabase REST client.
- *
- * DELIBERATE CHOICE: implemented with HttpURLConnection + kotlinx.serialization,
- * both already in the project's dependency tree. Zero new Gradle dependencies so
- * the existing build is untouched. Swap for supabase-kt later if desired — call
- * sites only use [get], [post], [patch], [delete].
+ * Phase 3 — Minimal Supabase REST + Storage client.
+ * Uses HttpURLConnection + kotlinx.serialization; no extra REST dependencies.
+ * Every request carries [SupabaseRequestContext] headers for RLS shop/participant scoping.
  */
 class SupabaseRestClient(
     private val url: String = SupabaseConfig.restUrl,
@@ -43,45 +40,97 @@ class SupabaseRestClient(
         order: String? = null,
         limit: Int? = null
     ): Result = withContext(Dispatchers.IO) {
-        val sb = StringBuilder("$url/$table?select=${enc(columns)}")
-        filters.forEach { (k, v) -> sb.append("&").append(enc(k)).append("=").append(enc(v)) }
-        order?.let { sb.append("&order=").append(enc(it)) }
-        limit?.let { sb.append("&limit=").append(it) }
-        request("GET", sb.toString())
+        val params = mutableListOf("select=${enc(columns)}")
+        filters.forEach { (k, v) -> params.add("${enc(k)}=${enc(v)}") }
+        order?.let { params.add("order=${enc(it)}") }
+        limit?.let { params.add("limit=$it") }
+        request("GET", "$url/$table?${params.joinToString("&")}")
     }
 
-    suspend fun post(table: String, bodyJson: String, preferReturn: String = "representation"): Result =
-        withContext(Dispatchers.IO) {
-            request(
-                "POST", "$url/$table", bodyJson,
-                extraHeaders = mapOf(
-                    "Prefer" to "return=$preferReturn",
-                    "Content-Type" to "application/json"
-                )
-            )
+    suspend fun post(
+        table: String,
+        bodyJson: String,
+        preferReturn: String = "representation",
+        onConflict: String? = null,
+        mergeDuplicates: Boolean = false
+    ): Result = withContext(Dispatchers.IO) {
+        val target = if (onConflict != null) {
+            "$url/$table?on_conflict=${enc(onConflict)}"
+        } else {
+            "$url/$table"
         }
+        val prefer = buildString {
+            if (mergeDuplicates) append("resolution=merge-duplicates,")
+            append("return=$preferReturn")
+        }
+        request(
+            "POST", target, bodyJson,
+            extraHeaders = mapOf(
+                "Prefer" to prefer,
+                "Content-Type" to "application/json"
+            )
+        )
+    }
 
-    suspend fun patch(table: String, filters: Map<String, String>, bodyJson: String): Result =
-        withContext(Dispatchers.IO) {
-            val sb = StringBuilder("$url/$table")
-            filters.forEach { (k, v) -> sb.append(if (sb.last() == '/') "?" else "&").append(enc(k)).append("=").append(enc(v)) }
-            request(
-                "PATCH", sb.toString(), bodyJson,
-                extraHeaders = mapOf("Prefer" to "return=representation", "Content-Type" to "application/json")
-            )
+    suspend fun patch(
+        table: String,
+        filters: Map<String, String>,
+        bodyJson: String,
+        preferReturn: String = "representation"
+    ): Result = withContext(Dispatchers.IO) {
+        val target = if (filters.isEmpty()) {
+            "$url/$table"
+        } else {
+            "$url/$table?${filters.entries.joinToString("&") { (k, v) -> "${enc(k)}=${enc(v)}" }}"
         }
+        request(
+            "PATCH", target, bodyJson,
+            extraHeaders = mapOf("Prefer" to "return=$preferReturn", "Content-Type" to "application/json")
+        )
+    }
 
     suspend fun delete(table: String, filters: Map<String, String>): Result =
         withContext(Dispatchers.IO) {
-            val sb = StringBuilder("$url/$table")
-            filters.forEach { (k, v) -> sb.append(if (sb.last() == '/') "?" else "&").append(enc(k)).append("=").append(enc(v)) }
-            request("DELETE", sb.toString())
+            val target = if (filters.isEmpty()) {
+                "$url/$table"
+            } else {
+                "$url/$table?${filters.entries.joinToString("&") { (k, v) -> "${enc(k)}=${enc(v)}" }}"
+            }
+            request("DELETE", target)
         }
+
+    /**
+     * Upload bytes to a Storage bucket. Returns public URL on success.
+     */
+    suspend fun uploadToStorage(
+        bucket: String,
+        objectPath: String,
+        bytes: ByteArray,
+        contentType: String = "application/octet-stream",
+        upsert: Boolean = true
+    ): Result = withContext(Dispatchers.IO) {
+        val encodedPath = objectPath.split("/").joinToString("/") { enc(it) }
+        val endpoint = "${SupabaseConfig.storageBaseUrl}/object/$bucket/$encodedPath"
+        val res = request(
+            "POST",
+            endpoint,
+            rawBody = bytes,
+            contentType = contentType,
+            extraHeaders = mapOf("x-upsert" to if (upsert) "true" else "false")
+        )
+        if (res is Result.Success) {
+            Result.Success("${SupabaseConfig.storagePublicUrl}/$bucket/$encodedPath", res.code)
+        } else {
+            res
+        }
+    }
 
     private fun request(
         method: String,
         urlString: String,
         bodyJson: String? = null,
+        rawBody: ByteArray? = null,
+        contentType: String? = null,
         extraHeaders: Map<String, String> = emptyMap()
     ): Result {
         return try {
@@ -90,12 +139,16 @@ class SupabaseRestClient(
                 setRequestProperty("apikey", apiKey)
                 setRequestProperty("Authorization", "Bearer $apiKey")
                 setRequestProperty("Accept", "application/json")
+                SupabaseRequestContext.headers().forEach { (k, v) -> setRequestProperty(k, v) }
                 extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
                 connectTimeout = 10_000
-                readTimeout = 15_000
-                if (bodyJson != null) {
+                readTimeout = 20_000
+                val bytes = rawBody ?: bodyJson?.toByteArray(Charsets.UTF_8)
+                if (bytes != null) {
                     doOutput = true
-                    outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
+                    if (contentType != null) setRequestProperty("Content-Type", contentType)
+                    setFixedLengthStreamingMode(bytes.size)
+                    outputStream.use { it.write(bytes) }
                 }
             }
             val code = conn.responseCode
@@ -112,7 +165,6 @@ class SupabaseRestClient(
                 )
             }
         } catch (e: IOException) {
-            // No connectivity / timeout — retriable, never silent.
             Result.Failure(message = e.message ?: "Network error", code = 0, retriable = true)
         } catch (e: Exception) {
             Result.Failure(message = e.message ?: "Unexpected error", code = 0, retriable = false)
@@ -122,7 +174,11 @@ class SupabaseRestClient(
     private fun parseErrorMessage(body: String): String? = try {
         val el: JsonElement = json.parseToJsonElement(body)
         when (el) {
-            is JsonObject -> el["message"]?.toString()?.trim('"')
+            is JsonObject -> {
+                val msg = el["message"]?.toString()?.trim('"')
+                val code = el["code"]?.toString()?.trim('"')
+                if (!code.isNullOrBlank() && code != "null") "$code: $msg" else msg
+            }
             else -> null
         }
     } catch (_: Exception) {
@@ -138,5 +194,23 @@ class SupabaseRestClient(
     companion object {
         fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
             .replace("+", "%20")
+
+        fun isMissingColumnError(message: String): Boolean {
+            val lower = message.lowercase()
+            return "pgrst204" in lower ||
+                ("could not find the" in lower && "column" in lower) ||
+                ("schema cache" in lower && "column" in lower)
+        }
+
+        fun mimeForFileName(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "mp4" -> "video/mp4"
+            "pdf" -> "application/pdf"
+            "txt" -> "text/plain"
+            else -> "application/octet-stream"
+        }
     }
 }

@@ -1,6 +1,7 @@
 package com.duka.notifications
 
 import com.duka.app.data.session.SessionManager
+import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -21,20 +22,12 @@ class NotificationPreferences @Inject constructor(
             "chat_message" -> sessionManager.getChatNotifications()
             "promo_live" -> sessionManager.getPromotionsEnabled()
             // All other types respect the global push notification toggle
-            else -> {
-                var enabled = true
-                sessionManager.pushNotifications.collect { enabled = it }
-                enabled
-            }
+            else -> sessionManager.pushNotifications.first()
         }
     }
 
     /**
      * Check if sound should be included in notification.
      */
-    suspend fun shouldPlaySound(): Boolean {
-        var enabled = true
-        sessionManager.soundEnabled.collect { enabled = it }
-        return enabled
-    }
+    suspend fun shouldPlaySound(): Boolean = sessionManager.soundEnabled.first()
 }

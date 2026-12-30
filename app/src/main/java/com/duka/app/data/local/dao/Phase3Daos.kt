@@ -28,11 +28,21 @@ interface ExploreShopDao {
     @Query("SELECT * FROM explore_shops WHERE remoteId = :remoteId LIMIT 1")
     fun observeById(remoteId: String): Flow<ExploreShop?>
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(shop: ExploreShop)
+
+    @Query("UPDATE explore_shops SET isFlagged = :flagged WHERE remoteId = :remoteId")
+    suspend fun setFlagged(remoteId: String, flagged: Boolean)
+
     @Query(
         """
         SELECT * FROM explore_shops
         WHERE isFlagged = 0
-          AND (:category = '' OR category = :category)
+          AND (
+            :category = ''
+            OR (:category = 'Other' AND category NOT IN ('Supermarket', 'Bakery', 'Pharmacy', 'Grocery'))
+            OR (:category != 'Other' AND category = :category)
+          )
           AND (:district = '' OR district = :district)
           AND (:minRating = 0.0 OR ratingAverage >= :minRating)
           AND (:maxPrice = 0.0 OR avgPrice <= :maxPrice)
@@ -100,8 +110,54 @@ interface ClientChatMessageDao {
     @Query("SELECT * FROM client_chat_messages ORDER BY timestamp DESC")
     fun observeAll(): Flow<List<ClientChatMessage>>
 
-    @Query("UPDATE client_chat_messages SET pendingPush = 0, remoteId = :remoteId WHERE timestamp = :localTimestamp AND pendingPush = 1")
-    suspend fun confirmPush(localTimestamp: Long, remoteId: String)
+    @Query("UPDATE client_chat_messages SET pendingPush = 0 WHERE remoteId = :remoteId")
+    suspend fun confirmPushByRemoteId(remoteId: String)
+
+    @Query("SELECT * FROM client_chat_messages WHERE shopId = :shopId ORDER BY timestamp ASC")
+    fun observeByShop(shopId: String): Flow<List<ClientChatMessage>>
+
+    @Query("SELECT COUNT(DISTINCT conversationId) FROM client_chat_messages WHERE shopId = :shopId AND senderRole = 'client' AND resolvedAt = 0")
+    suspend fun countOpenConversations(shopId: String): Int
+
+    @Query("SELECT * FROM client_chat_messages WHERE conversationId = :conversationId AND shopId = :shopId ORDER BY timestamp ASC")
+    fun observeConversationInShop(conversationId: String, shopId: String): Flow<List<ClientChatMessage>>
+
+    @Query("SELECT * FROM client_chat_messages WHERE shopId = :shopId AND pendingPush = 1 ORDER BY timestamp ASC")
+    suspend fun pendingForShop(shopId: String): List<ClientChatMessage>
+
+    @Query("SELECT * FROM client_chat_messages WHERE pendingPush = 1 ORDER BY timestamp ASC")
+    suspend fun pendingAll(): List<ClientChatMessage>
+
+    @Query("UPDATE client_chat_messages SET assignedEmployeeId = :employeeId WHERE conversationId = :conversationId AND shopId = :shopId")
+    suspend fun assignConversation(conversationId: String, shopId: String, employeeId: Long): Int
+
+    @Query("UPDATE client_chat_messages SET resolvedAt = :resolvedAt WHERE conversationId = :conversationId AND shopId = :shopId")
+    suspend fun setConversationResolved(conversationId: String, shopId: String, resolvedAt: Long): Int
+
+    @Query("UPDATE client_chat_messages SET readAt = :now WHERE conversationId = :conversationId AND senderRole != :readerRole AND readAt = 0")
+    suspend fun markPeerMessagesRead(conversationId: String, readerRole: String, now: Long): Int
+
+    @Query("UPDATE client_chat_messages SET readAt = :now WHERE conversationId = :conversationId AND shopId = :shopId AND senderRole = 'client' AND readAt = 0")
+    suspend fun markClientMessagesRead(conversationId: String, shopId: String, now: Long): Int
+
+    @Query("UPDATE client_chat_messages SET assignedEmployeeId = :employeeId, resolvedAt = :resolvedAt, readAt = :readAt, productRef = :productRef, productName = :productName, attachmentUrl = :attachmentUrl, attachmentName = :attachmentName, attachmentType = :attachmentType WHERE remoteId = :remoteId")
+    suspend fun updateServerFields(
+        remoteId: String,
+        employeeId: Long,
+        resolvedAt: Long,
+        readAt: Long,
+        productRef: String,
+        productName: String,
+        attachmentUrl: String,
+        attachmentName: String,
+        attachmentType: String
+    )
+
+    @Query("SELECT * FROM client_chat_messages WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun getByRemoteId(remoteId: String): ClientChatMessage?
+
+    @Query("DELETE FROM client_chat_messages WHERE shopId = :shopId")
+    suspend fun deleteByShop(shopId: String)
 
     @Query("DELETE FROM client_chat_messages")
     suspend fun clearForTests()

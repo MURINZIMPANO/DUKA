@@ -183,6 +183,15 @@ fun OwnerNotificationCentreScreen(
                             NotificationItemCard(
                                 item = item,
                                 onTap = {
+                                    scope.launch {
+                                        if (item.id.startsWith("alert_")) {
+                                            val alertId = item.id.removePrefix("alert_").toLongOrNull()
+                                            if (alertId != null) productAlertRepository.markAsRead(alertId)
+                                        } else {
+                                            val notifId = item.id.removePrefix("notif_").toLongOrNull()
+                                            if (notifId != null) appNotificationRepository.markAsRead(notifId, userId)
+                                        }
+                                    }
                                     if (item.id.startsWith("alert_")) {
                                         val productId = item.actionRoute.removePrefix("edit_product/").toLongOrNull() ?: 0L
                                         onAlertTap(productId)

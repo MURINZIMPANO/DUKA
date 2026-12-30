@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.BakeryDining
 import androidx.compose.material.icons.outlined.CloudOff
@@ -33,6 +34,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -58,6 +60,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import com.duka.app.data.local.entity.ExploreShop
 import com.duka.app.ui.theme.Amber
 import com.duka.app.ui.theme.Canvas
@@ -82,6 +86,7 @@ fun ExploreScreen(
     repository: com.duka.phase3.data.Phase3Repository,
     userDistrict: String,
     onOpenShop: (String) -> Unit,
+    onBack: (() -> Unit)? = null,
     initialCategoryFilter: String = ""
 ) {
     val scope = rememberCoroutineScope()
@@ -95,9 +100,13 @@ fun ExploreScreen(
 
     val syncState by repository.syncState.collectAsState()
 
-    // Trigger a refresh when the screen opens (visible retriable state handled below).
+    // Refresh when the screen opens and then on a short interval so new shops,
+    // product edits and flag changes appear without a manual refresh.
     LaunchedEffect(Unit) {
-        repository.refresh(userDistrict)
+        while (true) {
+            repository.refresh(userDistrict)
+            kotlinx.coroutines.delay(20_000)
+        }
     }
 
     // Flows remembered per filter-value so collection isn't restarted spuriously.
@@ -137,6 +146,13 @@ fun ExploreScreen(
                         Text("Shops on Duka", color = White.copy(alpha = 0.8f), fontSize = 12.sp)
                     }
                 },
+                navigationIcon = {
+                    if (onBack != null) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = White)
+                        }
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Forest)
             )
         }
@@ -145,7 +161,12 @@ fun ExploreScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(vertical = 16.dp),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 16.dp,
+                bottom = 96.dp // leave room above bottom navigation bar
+            ),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             // 1. Search bar — shops and products, live filtering.
@@ -389,7 +410,6 @@ internal fun ShopCard(
         colors = CardDefaults.cardColors(containerColor = White),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
-        // Cover banner — clean placeholder graphic (no fake product photography).
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -397,12 +417,21 @@ internal fun ShopCard(
                 .background(categoryAccent(shop.category).copy(alpha = 0.18f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                categoryIcon(shop.category),
-                contentDescription = null,
-                tint = categoryAccent(shop.category),
-                modifier = Modifier.size(36.dp)
-            )
+            if (shop.coverImageUrl.isNotBlank()) {
+                AsyncImage(
+                    model = shop.coverImageUrl,
+                    contentDescription = shop.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    categoryIcon(shop.category),
+                    contentDescription = null,
+                    tint = categoryAccent(shop.category),
+                    modifier = Modifier.size(36.dp)
+                )
+            }
         }
         Column(modifier = Modifier.padding(12.dp)) {
             Text(
@@ -427,9 +456,19 @@ internal fun ShopCard(
                 Spacer(Modifier.weight(1f))
                 Text(priceRangeSymbol(shop.avgPrice), fontSize = 12.sp, color = Forest, fontWeight = FontWeight.Bold)
             }
+            if (shop.motto.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    shop.motto,
+                    fontSize = 12.sp,
+                    color = OnSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(Modifier.height(4.dp))
             Text(
-                shop.district,
+                shop.district.ifBlank { "Rwanda" },
                 fontSize = 12.sp,
                 color = OnSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis

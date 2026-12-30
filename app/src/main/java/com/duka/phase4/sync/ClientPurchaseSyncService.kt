@@ -1,17 +1,28 @@
 package com.duka.phase4.sync
 
+import com.duka.app.data.local.dao.UserDao
+import com.duka.app.data.local.entity.AppNotification
+import com.duka.app.data.local.entity.Business
+import com.duka.app.data.local.entity.Sale
+import com.duka.app.data.local.entity.StockAdjustment
+import com.duka.app.data.repository.AppNotificationRepository
+import com.duka.app.data.repository.BusinessRepository
+import com.duka.app.data.repository.ProductRepository
+import com.duka.app.data.repository.PurchaseRepository
+import com.duka.app.data.repository.SaleRepository
+import com.duka.app.data.repository.StockAdjustmentRepository
+import com.duka.app.data.session.SessionManager
 import com.duka.phase3.sync.SupabaseConfig
 import com.duka.phase3.sync.SupabaseRestClient
+import com.duka.phase3.sync.dbl
 import com.duka.phase3.sync.longOrNull
 import com.duka.phase3.sync.str
 import com.duka.phase4.data.ClientPurchase
 import com.duka.phase4.data.ClientPurchaseDao
 import com.duka.app.data.local.dao.ClientChatMessageDao
 import com.duka.app.data.local.entity.ClientChatMessage
-import com.duka.app.data.local.entity.Sale
-import com.duka.app.data.repository.BusinessRepository
-import com.duka.app.data.repository.ProductRepository
-import com.duka.app.data.repository.SaleRepository
+import com.duka.app.data.local.entity.Purchase
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.Json
@@ -23,27 +34,6 @@ import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * Phase 4 — Cross-device client purchases, modeled on Phase 3's ClientChatService.
- *
- * Local-first for writes: the purchase is inserted into Room the moment the
- * client taps Buy, so the flow works fully offline. When connectivity allows:
- *   PUSH (up):   confirmed purchases → Supabase `client_sales` (idempotent — the
- *                deterministic id means repeated pushes upsert, not duplicate).
- *   PULL (down): owner device pulls its shop's client sales and imports them as
- *                local Sale rows (source = "client") so income/top products
- *                update through the same Room flows the dashboard already uses.
- *
- * NON-FUNCTIONAL SPEC (binding): sync failures are VISIBLE and retriable —
- * never silent. [syncState] exposes exactly what happened; `pendingPush` on the
- * ClientPurchase row is the durable "Purchase pending — will complete when
- * you're back online" state.
- *
- * HONESTY NOTE: stock and income on the CLIENT device are remote shops' data —
- * the client's device only records the purchase locally and pushes it. The
- * owner's device performs the authoritative stock decrement when the purchase
- * arrives, reusing the exact repository functions Employee Sell uses.
- */
 @Singleton
 class ClientPurchaseSyncService @Inject constructor(
     private val dao: ClientPurchaseDao,
@@ -51,45 +41,61 @@ class ClientPurchaseSyncService @Inject constructor(
     private val saleRepository: SaleRepository,
     private val productRepository: ProductRepository,
     private val businessRepository: BusinessRepository,
-    private val clientChatMessageDao: ClientChatMessageDao
+    private val clientChatMessageDao: ClientChatMessageDao,
+    private val purchaseRepository: PurchaseRepository,
+    private val stockAdjustmentRepository: StockAdjustmentRepository,
+    private val appNotificationRepository: AppNotificationRepository,
+    private val userDao: UserDao,
+    private val sessionManager: SessionManager
 ) {
     data class SyncState(
         val inProgress: Boolean = false,
         val lastError: String? = null,
         val configured: Boolean = SupabaseConfig.IS_CONFIGURED,
-        val importedCount: Int = 0   // purchases turned into owner-side sales this cycle
+        val importedCount: Int = 0
     )
 
     private val _syncState = MutableStateFlow(SyncState())
     val syncState: StateFlow<SyncState> = _syncState
 
-    // ---- Purchase passthroughs (UI reads rows through the service) ----
+    private val json = Json { ignoreUnknownKeys = true }
 
-    fun observePurchase(remoteId: String) = dao.observeByRemoteId(remoteId)
+    fun observePurchase(remoteId: String): Flow<ClientPurchase?> = dao.observeByRemoteId(remoteId)
+
+    fun observeClientPurchases(clientUserId: Long): Flow<List<ClientPurchase>> = dao.observeByClient(clientUserId)
 
     suspend fun getPurchase(remoteId: String): ClientPurchase? = dao.getByRemoteId(remoteId)
 
-    /** Persist the EBM mock's receipt number on the purchase row. */
     suspend fun saveReceiptNumber(remoteId: String, receiptNumber: String) {
-        if (receiptNumber.isNotBlank()) dao.updateReceiptNumber(remoteId, receiptNumber)
+        if (receiptNumber.isBlank()) return
+        dao.updateReceiptNumber(remoteId, receiptNumber)
+        purchaseRepository.updateReceiptNumberByRemoteId(remoteId, receiptNumber)
+        val updated = dao.getByRemoteId(remoteId) ?: return
+        if (SupabaseConfig.IS_CONFIGURED) {
+            pushOne(updated)
+            val confirmed = dao.getByRemoteId(remoteId)
+            if (confirmed != null && !confirmed.pendingPush) {
+                runCatching {
+                    client.patch(
+                        table = "client_sales",
+                        filters = mapOf("id" to "eq.${confirmed.remoteId}"),
+                        bodyJson = buildJsonObject { put("receipt_number", receiptNumber) }.toString()
+                    )
+                }
+            }
+        }
     }
 
-    private val json = Json { ignoreUnknownKeys = true }
-
-    /**
-     * Record a purchase: insert locally first (local-first), then push.
-     * Returns the purchase row so the caller can navigate to its receipt.
-     * If the push fails, the row stays pending and [syncState] carries the
-     * visible error; retryPending() completes it when connectivity returns.
-     */
     suspend fun recordPurchase(
         shopRemoteId: String,
         shopName: String,
         productName: String,
         unitPrice: Double,
         quantity: Int,
-        clientUserId: Long
+        clientUserId: Long,
+        category: String = ""
     ): ClientPurchase {
+        require(quantity > 0) { "Quantity must be positive" }
         val timestamp = System.currentTimeMillis()
         val purchase = ClientPurchase(
             remoteId = purchaseUuid(shopRemoteId, clientUserId, timestamp),
@@ -99,38 +105,70 @@ class ClientPurchaseSyncService @Inject constructor(
             unitPrice = unitPrice,
             quantity = quantity,
             total = unitPrice * quantity,
-            receiptNumber = "",   // filled by the EBM mock on the receipt screen
+            receiptNumber = "",
             clientUserId = clientUserId,
             timestamp = timestamp,
             pendingPush = true,
-            importedSaleId = 0
+            importedSaleId = 0,
+            category = category
         )
-        dao.upsert(purchase)   // local-first: the purchase exists even fully offline
+        dao.upsert(purchase)
+        mirrorToClientBudget(purchase)
         pushOne(purchase)
         return dao.getByRemoteId(purchase.remoteId) ?: purchase
     }
 
-    /** Retry any locally-pending purchases (e.g. after connectivity returns). */
     suspend fun retryPending() {
+        if (!SupabaseConfig.IS_CONFIGURED) return
         dao.pendingAll().forEach { pushOne(it) }
     }
 
-    /**
-     * OWNER SIDE — pull this shop's client purchases down from Supabase and
-     * import each un-imported one as a local Sale (source = "client"), reusing
-     * the exact repository functions Employee Sell uses. Stock is decremented
-     * here, on the owner's authoritative device, by [ProductRepository.decrementStock]
-     * — the same function the existing Employee Sell and V3 client-store flows
-     * call. A chat notice (senderRole = "system") is queued per purchase so the
-     * owner isn't surprised by unexplained stock changes.
-     *
-     * Re-pull safe: importedSaleId guards each row, so income/stock are never
-     * double-counted no matter how often this runs.
-     */
+    private suspend fun mirrorToClientBudget(purchase: ClientPurchase) {
+        if (purchaseRepository.getByRemoteId(purchase.remoteId) != null) return
+        val localBusinessId = resolveLocalBusinessId(purchase.shopRemoteId, purchase.shopName)
+        val localProduct = runCatching {
+            productRepository.getAllActiveByBusiness(localBusinessId)
+                .firstOrNull { it.name.equals(purchase.productName, ignoreCase = true) }
+        }.getOrNull()
+        purchaseRepository.createPurchase(
+            Purchase(
+                clientUserId = purchase.clientUserId,
+                businessId = localBusinessId,
+                productId = localProduct?.id ?: 0L,
+                amount = purchase.total,
+                timestamp = purchase.timestamp,
+                receiptNumber = purchase.receiptNumber,
+                category = purchase.category,
+                shopName = purchase.shopName,
+                remoteId = purchase.remoteId
+            )
+        )
+    }
+
+    private suspend fun resolveLocalBusinessId(shopRemoteId: String, shopName: String): Long {
+        val all = businessRepository.getAllOnce()
+        all.firstOrNull { stableShopUuid(it.id, it.createdAt) == shopRemoteId }?.let { return it.id }
+        all.firstOrNull { it.name.equals(shopName, ignoreCase = true) }?.let { return it.id }
+        return businessRepository.createBusiness(
+            Business(
+                name = shopName.ifBlank { "Shop" },
+                type = "Other",
+                employeeCount = 0,
+                language = "en",
+                district = ""
+            )
+        )
+    }
+
     suspend fun pullAndImportForOwner(localBusinessId: Long) {
+        val role = sessionManager.getRole()
+        val sessionBid = sessionManager.getBusinessId()
+        if (role != "owner" || sessionBid <= 0L || sessionBid != localBusinessId) return
         if (!SupabaseConfig.IS_CONFIGURED) return
-        val business = businessRepository.getBusinessById(localBusinessId) ?: return
+        val business = businessRepository.getBusinessById(sessionBid) ?: return
         val shopRemoteId = stableShopUuid(business.id, business.createdAt)
+
+        _syncState.value = _syncState.value.copy(inProgress = true)
 
         val res = client.get(
             table = "client_sales",
@@ -140,98 +178,158 @@ class ClientPurchaseSyncService @Inject constructor(
         )
         if (res is SupabaseRestClient.Result.Failure) {
             _syncState.value = _syncState.value.copy(
+                inProgress = false,
                 lastError = "Client purchases not updated: ${res.message}"
             )
             return
         }
-        if (res !is SupabaseRestClient.Result.Success) return
+        if (res !is SupabaseRestClient.Result.Success) {
+            _syncState.value = _syncState.value.copy(inProgress = false)
+            return
+        }
 
         var imported = 0
+        val failures = mutableListOf<String>()
+
         client.parseArray(res.body).forEach { el ->
             val o = try { el.jsonObject } catch (_: Exception) { return@forEach }
             val remoteId = o.str("id")
-            if (remoteId.isBlank() || dao.getByRemoteId(remoteId) != null) return@forEach
-
+            if (remoteId.isBlank()) return@forEach
             try {
+                val existing = dao.getByRemoteId(remoteId)
                 val purchase = ClientPurchase(
                     remoteId = remoteId,
                     shopRemoteId = shopRemoteId,
                     shopName = o.str("shop_name"),
                     productName = o.str("product_name"),
-                    unitPrice = o.str("unit_price").toDoubleOrNull() ?: 0.0,
-                    quantity = o.longOrNull("quantity").toInt(),
-                    total = o.str("total").toDoubleOrNull() ?: 0.0,
+                    unitPrice = o.dbl("unit_price"),
+                    quantity = o.longOrNull("quantity").toInt().coerceAtLeast(1),
+                    total = o.dbl("total"),
                     receiptNumber = o.str("receipt_number"),
                     clientUserId = o.longOrNull("client_user_id"),
                     timestamp = o.longOrNull("timestamp_millis"),
                     pendingPush = false,
-                    importedSaleId = 0
+                    importedSaleId = existing?.importedSaleId ?: 0L,
+                    category = o.str("category")
                 )
                 dao.upsert(purchase)
-                importAsOwnerSale(purchase, localBusinessId)?.let { imported++ }
-            } catch (_: Exception) {
-                // Malformed row — skip rather than break the whole import cycle.
+                if (purchase.importedSaleId == 0L) {
+                    if (importAsOwnerSale(purchase, localBusinessId)) imported++
+                }
+            } catch (e: Exception) {
+                failures.add(e.message ?: "import failed")
             }
         }
-        if (imported > 0) {
-            _syncState.value = _syncState.value.copy(importedCount = imported, lastError = null)
+
+        dao.getUnimportedForShop(shopRemoteId).forEach { queued ->
+            try {
+                if (queued.importedSaleId == 0L && importAsOwnerSale(queued, localBusinessId)) imported++
+            } catch (e: Exception) {
+                failures.add(e.message ?: "import failed")
+            }
         }
+
+        _syncState.value = SyncState(
+            inProgress = false,
+            lastError = failures.firstOrNull(),
+            configured = true,
+            importedCount = imported
+        )
     }
 
-    /**
-     * Turn one pulled purchase into owner-side ledger rows. Returns true if a
-     * Sale was created. The sale's productId is resolved by name in this shop's
-     * catalog (the purchase payload deliberately carries no local product id).
-     */
     private suspend fun importAsOwnerSale(purchase: ClientPurchase, businessId: Long): Boolean {
+        val fresh = dao.getByRemoteId(purchase.remoteId)
+        if (fresh != null && fresh.importedSaleId != 0L) return false
+
         val product = productRepository.getAllActiveByBusiness(businessId)
             .firstOrNull { it.name.equals(purchase.productName, ignoreCase = true) }
-            ?: return false // product removed since the purchase — nothing to decrement
 
-        // One Sale row per purchased unit, same shape Employee Sell writes.
         var saleId = 0L
-        repeat(purchase.quantity) {
-            saleId = saleRepository.createSale(
-                Sale(
+        if (product != null) {
+            productRepository.decrementStockBy(product.id, purchase.quantity)
+            stockAdjustmentRepository.create(
+                StockAdjustment(
                     productId = product.id,
                     businessId = businessId,
-                    amount = purchase.unitPrice,
-                    timestamp = purchase.timestamp,
-                    source = "client"
+                    delta = -purchase.quantity,
+                    reason = "client_sale",
+                    timestamp = purchase.timestamp
                 )
             )
-            productRepository.decrementStock(product.id)
+            repeat(purchase.quantity) {
+                saleId = saleRepository.createSale(
+                    Sale(
+                        productId = product.id,
+                        businessId = businessId,
+                        amount = purchase.unitPrice,
+                        timestamp = purchase.timestamp,
+                        source = "client",
+                        employeeId = 0L
+                    )
+                )
+            }
+        } else {
+            saleId = saleRepository.createSale(
+                Sale(
+                    productId = 0L,
+                    businessId = businessId,
+                    amount = purchase.total,
+                    timestamp = purchase.timestamp,
+                    source = "client",
+                    employeeId = 0L
+                )
+            )
         }
+
         dao.markImported(purchase.remoteId, saleId)
 
-        // Lightweight system-style notice into the existing owner↔client chat
-        // (participantType "client", senderRole "system" — widened server-side by
-        // supabase/migration-phase4.sql; falls back to local-only when offline).
+        val ownerUserId = userDao.getOwnerByBusiness(businessId)?.id ?: sessionManager.getCurrentUser()?.id ?: 0L
+        if (ownerUserId > 0L) {
+            appNotificationRepository.createDeduplicated(
+                AppNotification(
+                    userId = ownerUserId,
+                    businessId = businessId,
+                    type = "client_sale",
+                    title = if (product != null) "Client order: ${purchase.productName}" else "Client order (product not in catalog): ${purchase.productName}",
+                    body = "${purchase.quantity} × ${purchase.productName} · ₣%,.0f".format(purchase.total) +
+                        " from ${purchase.shopName}" +
+                        if (product == null) " — stock not adjusted (no matching product)" else "",
+                    actionRoute = if (product != null) "edit_product/${product.id}" else "",
+                    createdAt = System.currentTimeMillis()
+                ),
+                windowMillis = 0L
+            )
+        }
+
         try {
-            val conversationId = java.security.MessageDigest.getInstance("MD5")
+            val conversationId = MessageDigest.getInstance("MD5")
                 .digest("duka-conv-${purchase.shopRemoteId}-${purchase.clientUserId}".toByteArray())
                 .joinToString("") { "%02x".format(it) }
             systemChatNotice(
                 conversationId = conversationId,
                 shopRemoteId = purchase.shopRemoteId,
                 clientUserId = purchase.clientUserId,
-                text = "Purchase recorded: ${purchase.quantity} × ${purchase.productName} " +
+                text = "Order recorded: ${purchase.quantity} × ${purchase.productName} " +
                         "(₣%,.0f".format(purchase.total) + ") — receipt ${purchase.receiptNumber.ifBlank { "pending" }}"
             )
-        } catch (_: Exception) { /* notice is best-effort; the sale import must not fail */ }
+        } catch (_: Exception) {
+        }
         return true
     }
 
-    /** Insert the system-style purchase notice locally; the chat poll pushes it up. */
     private suspend fun systemChatNotice(
         conversationId: String,
         shopRemoteId: String,
         clientUserId: Long,
         text: String
     ) {
+        val existingLast = clientChatMessageDao.lastMessage(conversationId)
+        if (existingLast != null && existingLast.text == text && existingLast.senderRole == "system") return
         clientChatMessageDao.upsert(
             ClientChatMessage(
-                remoteId = "system-$conversationId-${System.currentTimeMillis()}",
+                remoteId = "system-" + MessageDigest.getInstance("MD5")
+                    .digest("$conversationId|$text".toByteArray())
+                    .joinToString("") { "%02x".format(it) },
                 conversationId = conversationId,
                 shopId = shopRemoteId,
                 clientUserId = clientUserId,
@@ -254,7 +352,10 @@ class ClientPurchaseSyncService @Inject constructor(
             return
         }
         _syncState.value = _syncState.value.copy(inProgress = true, lastError = null)
-        val payload = buildJsonObject {
+
+        ensureShopRow(purchase.shopRemoteId, purchase.shopName)
+
+        val base = buildJsonObject {
             put("id", purchase.remoteId)
             put("shop_id", purchase.shopRemoteId)
             put("shop_name", purchase.shopName)
@@ -266,25 +367,62 @@ class ClientPurchaseSyncService @Inject constructor(
             put("client_user_id", purchase.clientUserId)
             put("timestamp_millis", purchase.timestamp)
         }
-        val res = client.post("client_sales", json.encodeToString(JsonObject.serializer(), payload))
+        val rich = buildJsonObject {
+            base.forEach { (k, v) -> put(k, v) }
+            put("category", purchase.category)
+            put("product_id", 0L)
+        }
+
+        var res = client.post(
+            table = "client_sales",
+            bodyJson = rich.toString(),
+            preferReturn = "minimal",
+            mergeDuplicates = false
+        )
+        if (res is SupabaseRestClient.Result.Failure &&
+            (SupabaseRestClient.isMissingColumnError(res.message) || res.message.contains("PGRST204"))
+        ) {
+            res = client.post(
+                table = "client_sales",
+                bodyJson = base.toString(),
+                preferReturn = "minimal",
+                mergeDuplicates = false
+            )
+        }
+
         when (res) {
             is SupabaseRestClient.Result.Success -> {
                 dao.confirmPush(purchase.remoteId)
                 _syncState.value = SyncState(configured = true)
             }
             is SupabaseRestClient.Result.Failure -> {
-                _syncState.value = SyncState(
-                    lastError = "Purchase not yet synced: ${res.message}",
-                    configured = true
-                )
+                val duplicate = res.code == 409 || res.message.contains("23505") || res.message.contains("duplicate key")
+                if (duplicate) {
+                    dao.confirmPush(purchase.remoteId)
+                    _syncState.value = SyncState(configured = true)
+                } else {
+                    _syncState.value = SyncState(
+                        lastError = "Purchase not yet synced: ${res.message}",
+                        configured = true
+                    )
+                }
             }
         }
     }
 
-    /**
-     * Deterministic UUID-shaped remote id so repeated pushes upsert, not duplicate.
-     * Same shape/strategy as Phase 3's shop + message ids (no external deps).
-     */
+    private suspend fun ensureShopRow(shopRemoteId: String, shopName: String) {
+        if (shopRemoteId.isBlank()) return
+        val existing = client.get("shops", filters = mapOf("id" to "eq.$shopRemoteId"), limit = 1)
+        if (existing is SupabaseRestClient.Result.Success && existing.body.isNotBlank() && existing.body != "[]") return
+        val payload = buildJsonObject {
+            put("id", shopRemoteId)
+            put("name", shopName.ifBlank { "Shop" })
+            put("category", "Other")
+            put("district", "")
+        }
+        client.post("shops", payload.toString(), preferReturn = "minimal", mergeDuplicates = true)
+    }
+
     private fun purchaseUuid(shopRemoteId: String, clientUserId: Long, timestamp: Long): String {
         val bytes = MessageDigest.getInstance("MD5")
             .digest("duka-purchase-$shopRemoteId-$clientUserId-$timestamp".toByteArray())
@@ -292,16 +430,6 @@ class ClientPurchaseSyncService @Inject constructor(
         return "${s.substring(0, 8)}-${s.substring(8, 12)}-${s.substring(12, 16)}-${s.substring(16, 20)}-${s.substring(20, 32)}"
     }
 
-    /**
-     * Mirrors ExploreSyncService.stableShopUuid exactly — the same local business
-     * row MUST map to the same Supabase shops.id that phase 3 pushed, or the
-     * owner pull and the client push would land on different shop identities.
-     * Kept as a local copy (not shared) so Phase 3 stays untouched.
-     */
-    private fun stableShopUuid(localBusinessId: Long, createdAt: Long): String {
-        val bytes = MessageDigest.getInstance("MD5")
-            .digest("duka-shop-$localBusinessId-$createdAt".toByteArray())
-        val s = bytes.joinToString("") { "%02x".format(it) }
-        return "${s.substring(0, 8)}-${s.substring(8, 12)}-${s.substring(12, 16)}-${s.substring(16, 20)}-${s.substring(20, 32)}"
-    }
+    private fun stableShopUuid(localBusinessId: Long, createdAt: Long): String =
+        com.duka.phase3.sync.SupabaseRequestContext.shopUuidFor(localBusinessId, createdAt)
 }

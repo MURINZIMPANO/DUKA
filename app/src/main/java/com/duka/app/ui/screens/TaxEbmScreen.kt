@@ -36,7 +36,7 @@ fun TaxEbmScreen(
     ebmRepository: EbmRepository,
     onNavigateToSendEbm: (Long) -> Unit
 ) {
-    val business by businessRepository.getActiveBusiness().collectAsState(initial = null)
+    val business by businessRepository.getSessionBusiness().collectAsState(initial = null)
     val scope = rememberCoroutineScope()
     val businessId = business?.id ?: 0L
 

@@ -80,7 +80,7 @@ fun VoiceAddScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val business by businessRepository.getActiveBusiness().collectAsState(initial = null)
+    val business by businessRepository.getSessionBusiness().collectAsState(initial = null)
 
     var uiState by remember { mutableStateOf<VoiceUiState>(VoiceUiState.Idle) }
     var transcript by remember { mutableStateOf("") }

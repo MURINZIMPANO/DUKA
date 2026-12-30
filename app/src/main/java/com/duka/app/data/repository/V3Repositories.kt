@@ -37,6 +37,11 @@ class PurchaseRepository @Inject constructor(
 
     suspend fun spendingByBusiness(clientUserId: Long, from: Long, to: Long): List<BusinessSpend> =
         purchaseDao.spendingByBusiness(clientUserId, from, to)
+
+    suspend fun getByRemoteId(remoteId: String): Purchase? = purchaseDao.getByRemoteId(remoteId)
+    suspend fun getByClientOnce(clientUserId: Long): List<Purchase> = purchaseDao.getByClientOnce(clientUserId)
+    suspend fun updateReceiptNumberByRemoteId(remoteId: String, receiptNumber: String) =
+        purchaseDao.updateReceiptNumberByRemoteId(remoteId, receiptNumber)
 }
 
 @Singleton

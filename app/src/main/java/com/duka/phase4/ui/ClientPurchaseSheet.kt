@@ -22,6 +22,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -31,9 +32,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.duka.app.ui.components.DukaPrimaryButton
 import com.duka.app.ui.theme.Clay
 import com.duka.app.ui.theme.Forest
@@ -70,7 +74,11 @@ fun ClientPurchaseSheet(
     onPurchaseRecorded: (remoteId: String, pending: Boolean) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState()
-    var quantity by remember { mutableIntStateOf(1) }
+    val maxQty = if (product.stockQuantity >= 0) product.stockQuantity.coerceAtLeast(0).coerceAtMost(99) else 99
+    var quantity by remember(product.remoteId) { mutableIntStateOf(1) }
+    LaunchedEffect(maxQty) {
+        if (maxQty > 0 && quantity > maxQty) quantity = maxQty
+    }
     var recording by remember { mutableStateOf(false) }
     var pendingOffline by remember { mutableStateOf(false) }
     var recordedRemoteId by remember { mutableStateOf("") }
@@ -88,6 +96,18 @@ fun ClientPurchaseSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp)
         ) {
+            if (product.imageUrl.isNotBlank()) {
+                AsyncImage(
+                    model = product.imageUrl,
+                    contentDescription = product.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(150.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+                Spacer(Modifier.height(12.dp))
+            }
             Text(
                 product.name,
                 fontSize = 20.sp,
@@ -96,6 +116,23 @@ fun ClientPurchaseSheet(
             )
             if (product.category.isNotBlank()) {
                 Text(product.category, fontSize = 12.sp, color = OnSurfaceVariant)
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "₣%,.0f".format(product.price) + " each",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Forest,
+                    modifier = Modifier.weight(1f)
+                )
+                if (product.stockQuantity >= 0) {
+                    Text(
+                        if (product.stockQuantity > 0) "${product.stockQuantity} in stock" else "Out of stock",
+                        fontSize = 12.sp,
+                        color = if (product.stockQuantity > 0) OnSurfaceVariant else Clay
+                    )
+                }
             }
             Spacer(Modifier.height(14.dp))
 
@@ -123,10 +160,10 @@ fun ClientPurchaseSheet(
                             color = Ink,
                             modifier = Modifier.padding(horizontal = 8.dp)
                         )
-                        IconButton(onClick = { if (quantity < 99) quantity++ }, enabled = quantity < 99 && !recording) {
+                        IconButton(onClick = { if (quantity < maxQty) quantity++ }, enabled = quantity < maxQty && !recording) {
                             Icon(
                                 Icons.Filled.Add, contentDescription = "Increase quantity",
-                                tint = if (quantity < 99) Forest else OnSurfaceVariant
+                                tint = if (quantity < maxQty) Forest else OnSurfaceVariant
                             )
                         }
                     }
@@ -207,7 +244,8 @@ fun ClientPurchaseSheet(
                                 productName = product.name,
                                 unitPrice = price,
                                 quantity = qty,
-                                clientUserId = clientUserId
+                                clientUserId = clientUserId,
+                                category = product.category
                             )
                             recordedRemoteId = purchase.remoteId
                             pendingOffline = purchase.pendingPush || syncState.lastError != null
@@ -216,7 +254,7 @@ fun ClientPurchaseSheet(
                         }
                     }
                 },
-                enabled = !recording
+                enabled = !recording && maxQty > 0
             )
         }
     }

@@ -42,4 +42,10 @@ class SaleRepository @Inject constructor(
 
     suspend fun revenueBySource(businessId: Long, from: Long, to: Long): List<SourceRevenue> =
         saleDao.revenueBySource(businessId, from, to)
+
+    suspend fun employeeSalesSummary(businessId: Long, employeeId: Long, startTime: Long, endTime: Long) =
+        saleDao.employeeSalesSummary(businessId, employeeId, startTime, endTime)
+
+    suspend fun salesByEmployeeInRange(businessId: Long, startTime: Long, endTime: Long) =
+        saleDao.salesByEmployeeInRange(businessId, startTime, endTime)
 }

@@ -24,6 +24,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -32,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.duka.app.data.local.entity.AppNotification
 import com.duka.app.ui.theme.Amber
 import com.duka.app.ui.theme.Clay
@@ -119,6 +121,11 @@ fun NotificationCard(
                         timeAgo(notification.createdAt),
                         style = MaterialTheme.typography.labelSmall.copy(color = OnSurfaceVariant)
                     )
+                    if (!notification.isRead) {
+                        TextButton(onClick = onMarkRead) {
+                            Text("Mark read", fontSize = 12.sp, color = Forest)
+                        }
+                    }
                 }
             }
             if (!notification.isRead) {
@@ -135,7 +142,7 @@ fun NotificationCard(
 private fun iconForType(type: String): ImageVector = when (type) {
     "low_stock", "restock" -> Icons.Outlined.Inventory
     "slow_mover" -> Icons.Outlined.TrendingDown
-    "top_seller", "new_sale" -> Icons.Outlined.TrendingUp
+    "top_seller", "new_sale", "employee_sale" -> Icons.Outlined.TrendingUp
     else -> Icons.Outlined.Notifications
 }
 

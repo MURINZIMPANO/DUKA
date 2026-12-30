@@ -30,7 +30,7 @@ fun PromoScreen(
     promoRepository: PromoRepository,
     onBack: (() -> Unit)? = null
 ) {
-    val business by businessRepository.getActiveBusiness().collectAsState(initial = null)
+    val business by businessRepository.getSessionBusiness().collectAsState(initial = null)
     val scope = rememberCoroutineScope()
     var title by remember { mutableStateOf("") }
     var discountPercent by remember { mutableStateOf("") }

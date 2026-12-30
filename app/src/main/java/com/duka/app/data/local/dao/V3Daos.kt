@@ -30,14 +30,26 @@ interface PurchaseDao {
     suspend fun getTotalAllTime(clientUserId: Long): Double?
 
     @Query("""
-        SELECT p.category, SUM(pu.amount) as total
+        SELECT COALESCE(NULLIF(pu.category, ''), NULLIF(p.category, ''), 'Other') as category, SUM(pu.amount) as total
         FROM purchases pu
-        INNER JOIN products p ON pu.productId = p.id
+        LEFT JOIN products p ON pu.productId = p.id
         WHERE pu.clientUserId = :clientUserId
           AND pu.timestamp BETWEEN :from AND :to
-        GROUP BY p.category
+        GROUP BY COALESCE(NULLIF(pu.category, ''), NULLIF(p.category, ''), 'Other')
     """)
     suspend fun spendingByCategory(clientUserId: Long, from: Long, to: Long): List<CategoryRevenue>
+
+    @Query("SELECT * FROM purchases WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun getByRemoteId(remoteId: String): Purchase?
+
+    @Query("UPDATE purchases SET receiptNumber = :receiptNumber WHERE remoteId = :remoteId")
+    suspend fun updateReceiptNumberByRemoteId(remoteId: String, receiptNumber: String)
+
+    @Query("SELECT * FROM purchases WHERE clientUserId = :clientUserId")
+    suspend fun getByClientOnce(clientUserId: Long): List<Purchase>
+
+    @Query("SELECT * FROM purchases WHERE clientUserId = :clientUserId AND shopName = :shopName ORDER BY timestamp DESC")
+    fun getByClientAndShop(clientUserId: Long, shopName: String): Flow<List<Purchase>>
 
     @Query("""
         SELECT businessId, SUM(amount) as total

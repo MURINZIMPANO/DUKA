@@ -7,6 +7,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import com.duka.phase3.sync.SupabaseRestClient
+import com.duka.phase3.sync.dbl
+import com.duka.phase3.sync.intOrNull
 import com.duka.phase3.sync.str
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.JsonObject
@@ -24,7 +26,9 @@ data class RemoteShopProduct(
     val shopId: String,
     val name: String,
     val price: Double,
-    val category: String
+    val category: String,
+    val imageUrl: String = "",
+    val stockQuantity: Int = -1
 )
 
 @Dao
@@ -34,6 +38,12 @@ interface RemoteShopProductDao {
 
     @Query("SELECT * FROM remote_shop_products WHERE shopId = :shopId ORDER BY name ASC")
     fun observeByShop(shopId: String): Flow<List<RemoteShopProduct>>
+
+    @Query("DELETE FROM remote_shop_products WHERE shopId = :shopId")
+    suspend fun deleteByShop(shopId: String)
+
+    @Query("SELECT * FROM remote_shop_products WHERE shopId = :shopId")
+    suspend fun getByShopOnce(shopId: String): List<RemoteShopProduct>
 }
 
 /**
@@ -74,12 +84,29 @@ class Phase3Repository @Inject constructor(
 
     suspend fun shopById(shopRemoteId: String) = exploreShopDao.getById(shopRemoteId)
 
-    /** Push own shop up + pull the directory down; failures visible via syncState. */
-    suspend fun refresh(district: String) = syncService.syncNow(district)
+    /** Push own shop up + pull the directory and public catalogs down; failures visible via syncState. */
+    suspend fun refresh(district: String) {
+        syncService.syncNow(district)
+        pullAllCatalogs()
+    }
+
+    private suspend fun pullAllCatalogs() {
+        if (!com.duka.phase3.sync.SupabaseConfig.IS_CONFIGURED) return
+        val res = client.get(
+            table = "shop_products",
+            filters = emptyMap(),
+            order = "shop_id.asc",
+            limit = 1000
+        )
+        if (res is SupabaseRestClient.Result.Success) {
+            val rows = parseRemoteRows(res.body)
+            if (rows.isNotEmpty()) remoteProductDao.upsertAll(rows)
+        }
+    }
 
     /** Pull one shop's public catalog for its profile page (best-effort, cached offline). */
     suspend fun refreshShopProducts(shopRemoteId: String) {
-        if (!com.duka.phase3.sync.SupabaseConfig.IS_CONFIGURED) return
+        if (!com.duka.phase3.sync.SupabaseConfig.IS_CONFIGURED || shopRemoteId.isBlank()) return
         val res = client.get(
             table = "shop_products",
             filters = mapOf("shop_id" to "eq.$shopRemoteId"),
@@ -87,23 +114,35 @@ class Phase3Repository @Inject constructor(
             limit = 300
         )
         if (res is SupabaseRestClient.Result.Success) {
-            val rows = client.parseArray(res.body).mapNotNull { el ->
-                val o = try { el.jsonObject } catch (_: Exception) { return@mapNotNull null }
-                try {
-                    RemoteShopProduct(
-                        remoteId = o.str("shop_id") + ":" + o.str("name"),
-                        shopId = o.str("shop_id"),
-                        name = o.str("name"),
-                        price = o.str("price").toDoubleOrNull() ?: 0.0,
-                        category = o.str("category")
-                    )
-                } catch (_: Exception) {
-                    null
-                }
-            }
+            val rows = parseRemoteRows(res.body)
+            remoteProductDao.deleteByShop(shopRemoteId)
             if (rows.isNotEmpty()) remoteProductDao.upsertAll(rows)
         }
     }
+
+    private fun parseRemoteRows(body: String): List<RemoteShopProduct> {
+        return client.parseArray(body).mapNotNull { el ->
+            val o = try { el.jsonObject } catch (_: Exception) { return@mapNotNull null }
+            try {
+                val hasStock = o.containsKey("stock_quantity") && o["stock_quantity"] !is kotlinx.serialization.json.JsonNull
+                RemoteShopProduct(
+                    remoteId = o.str("shop_id") + ":" + o.str("name"),
+                    shopId = o.str("shop_id"),
+                    name = o.str("name"),
+                    price = o.dbl("price"),
+                    category = o.str("category"),
+                    imageUrl = o.str("image_url"),
+                    stockQuantity = if (hasStock) o.intOrNull("stock_quantity") else -1
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    fun observeShopScopedMessages(shopRemoteId: String) = clientChatMessageDao.observeByShop(shopRemoteId)
+    fun observeShopConversation(conversationId: String, shopRemoteId: String) =
+        clientChatMessageDao.observeConversationInShop(conversationId, shopRemoteId)
 
     // ---- Chat passthroughs (see ClientChatService) ----
     fun observeConversation(conversationId: String) =

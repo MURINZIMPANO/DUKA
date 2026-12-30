@@ -61,7 +61,7 @@ fun EmployeeNotificationCentreScreen(
 ) {
     val scope = rememberCoroutineScope()
     val notifications by appNotificationRepository.getByUserAndTypes(
-        userId, listOf("chat_message", "new_sale")
+        userId, listOf("chat_message", "new_sale", "employee_sale")
     ).collectAsState(initial = emptyList())
 
     val today = LocalDate.now()
@@ -139,11 +139,11 @@ fun EmployeeNotificationCentreScreen(
                             NotificationCard(
                                 notification = notif,
                                 onTap = {
-                                    scope.launch { appNotificationRepository.markAsRead(notif.id) }
+                                    scope.launch { appNotificationRepository.markAsRead(notif.id, userId) }
                                     onNotificationTap(notif.actionRoute)
                                 },
                                 onMarkRead = {
-                                    scope.launch { appNotificationRepository.markAsRead(notif.id) }
+                                    scope.launch { appNotificationRepository.markAsRead(notif.id, userId) }
                                 },
                                 onDelete = {
                                     scope.launch { appNotificationRepository.deleteById(notif.id) }

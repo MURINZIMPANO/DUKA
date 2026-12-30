@@ -24,7 +24,7 @@ interface StockAdjustmentDao {
     @Query("SELECT * FROM stock_adjustments WHERE businessId = :businessId AND timestamp >= :startTime AND timestamp < :endTime")
     suspend fun getByBusinessInRange(businessId: Long, startTime: Long, endTime: Long): List<StockAdjustment>
 
-    @Query("SELECT SUM(delta) FROM stock_adjustments WHERE productId = :productId AND reason = 'sale' AND timestamp >= :startTime AND timestamp < :endTime")
+    @Query("SELECT COALESCE(-SUM(delta), 0) FROM stock_adjustments WHERE productId = :productId AND reason IN ('sale', 'client_sale', 'voice_sale') AND timestamp >= :startTime AND timestamp < :endTime")
     suspend fun getUnitsSoldInRange(productId: Long, startTime: Long, endTime: Long): Int?
 }
 
@@ -90,6 +90,12 @@ interface AppNotificationDao {
 
     @Query("DELETE FROM app_notifications WHERE id = :notificationId")
     suspend fun deleteById(notificationId: Long)
+
+    @Query("SELECT * FROM app_notifications WHERE userId = :userId ORDER BY createdAt DESC LIMIT 100")
+    suspend fun getRecentOnce(userId: Long): List<AppNotification>
+
+    @Query("UPDATE app_notifications SET isRead = 1 WHERE id = :notificationId AND userId = :userId")
+    suspend fun markAsReadForUser(notificationId: Long, userId: Long): Int
 }
 
 // --- Expense DAO ---

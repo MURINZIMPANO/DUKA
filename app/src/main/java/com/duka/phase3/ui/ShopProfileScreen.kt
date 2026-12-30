@@ -1,5 +1,7 @@
 package com.duka.phase3.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -37,10 +40,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.duka.app.ui.theme.Amber
 import com.duka.app.ui.theme.Canvas
 import com.duka.app.ui.theme.Forest
@@ -64,6 +71,7 @@ fun ShopProfileScreen(
     // Phase 4: optional purchase entry point; default null keeps every existing caller compiling.
     onBuyProduct: ((product: com.duka.phase3.data.RemoteShopProduct) -> Unit)? = null
 ) {
+    val context = LocalContext.current
     val shop by repository.observeShop(shopRemoteId).collectAsState(initial = null)
     val products by repository.observeShopProducts(shopRemoteId).collectAsState(initial = emptyList())
 
@@ -93,7 +101,6 @@ fun ShopProfileScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item {
-                // Cover banner — clean placeholder (no fake photography).
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -101,12 +108,21 @@ fun ShopProfileScreen(
                         .background(categoryAccent(shop?.category ?: "").copy(alpha = 0.18f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        categoryIcon(shop?.category ?: ""),
-                        contentDescription = null,
-                        tint = categoryAccent(shop?.category ?: ""),
-                        modifier = Modifier.size(52.dp)
-                    )
+                    if (!shop?.coverImageUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = shop?.coverImageUrl.orEmpty(),
+                            contentDescription = shop?.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            categoryIcon(shop?.category ?: ""),
+                            contentDescription = null,
+                            tint = categoryAccent(shop?.category ?: ""),
+                            modifier = Modifier.size(52.dp)
+                        )
+                    }
                 }
             }
 
@@ -118,6 +134,15 @@ fun ShopProfileScreen(
                         fontWeight = FontWeight.Bold,
                         color = Ink
                     )
+                    if (!shop?.motto.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            shop!!.motto,
+                            fontSize = 14.sp,
+                            color = OnSurfaceVariant,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CategoryBadge(shop?.category ?: "")
@@ -132,15 +157,44 @@ fun ShopProfileScreen(
                         Spacer(Modifier.weight(1f))
                         Text(shop?.district ?: "", fontSize = 13.sp, color = OnSurfaceVariant)
                     }
+                    if (!shop?.details.isNullOrBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            shop!!.details,
+                            fontSize = 13.sp,
+                            color = Ink.copy(alpha = 0.8f)
+                        )
+                    }
+                    val phone = shop?.phone.orEmpty()
                     Spacer(Modifier.height(14.dp))
-                    Button(
-                        onClick = { onMessageShop(shopRemoteId, shop?.name ?: "Shop") },
-                        colors = ButtonDefaults.buttonColors(containerColor = Forest, contentColor = White),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Message")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onMessageShop(shopRemoteId, shop?.name ?: "Shop") },
+                            colors = ButtonDefaults.buttonColors(containerColor = Forest, contentColor = White),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Message")
+                        }
+                        if (phone.isNotBlank()) {
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Forest, contentColor = White)
+                            ) {
+                                Icon(Icons.Outlined.Phone, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Call")
+                            }
+                        }
+                    }
+                    if (phone.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(phone, fontSize = 12.sp, color = Forest, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -188,32 +242,54 @@ fun ShopProfileScreen(
                                 .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .background(categoryAccent(product.category).copy(alpha = 0.12f), RoundedCornerShape(8.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    categoryIcon(product.category),
-                                    contentDescription = null,
-                                    tint = categoryAccent(product.category),
-                                    modifier = Modifier.size(20.dp)
+                            if (product.imageUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = product.imageUrl,
+                                    contentDescription = product.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
                                 )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .background(categoryAccent(product.category).copy(alpha = 0.12f), RoundedCornerShape(8.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        categoryIcon(product.category),
+                                        contentDescription = null,
+                                        tint = categoryAccent(product.category),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(product.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Ink)
-                                if (product.category.isNotBlank()) {
-                                    Text(product.category, fontSize = 11.sp, color = OnSurfaceVariant)
+                                val meta = listOfNotNull(
+                                    product.category.takeIf { it.isNotBlank() },
+                                    if (product.stockQuantity >= 0) {
+                                        if (product.stockQuantity > 0) "${product.stockQuantity} in stock" else "Out of stock"
+                                    } else null
+                                ).joinToString(" • ")
+                                if (meta.isNotBlank()) {
+                                    Text(meta, fontSize = 11.sp, color = OnSurfaceVariant)
                                 }
                             }
-                            Text(
-                                "₣%,.0f".format(product.price),
-                                fontWeight = FontWeight.Bold,
-                                color = Forest,
-                                fontSize = 14.sp
-                            )
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    "₣%,.0f".format(product.price),
+                                    fontWeight = FontWeight.Bold,
+                                    color = Forest,
+                                    fontSize = 14.sp
+                                )
+                                if (onBuyProduct != null && product.stockQuantity == 0) {
+                                    Text("Sold out", fontSize = 10.sp, color = com.duka.app.ui.theme.Clay)
+                                }
+                            }
                         }
                     }
                 }

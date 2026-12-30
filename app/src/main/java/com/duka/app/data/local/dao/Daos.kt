@@ -29,6 +29,12 @@ interface UserDao {
 
     @Query("UPDATE users SET isDeleted = 1 WHERE id = :userId")
     suspend fun softDelete(userId: Long)
+
+    @Query("SELECT * FROM users WHERE businessId = :businessId AND role = 'owner' AND isDeleted = 0 LIMIT 1")
+    suspend fun getOwnerByBusiness(businessId: Long): User?
+
+    @Query("SELECT * FROM users WHERE businessId = :businessId AND role = 'owner' AND isDeleted = 0 LIMIT 1")
+    fun observeOwnerByBusiness(businessId: Long): Flow<User?>
 }
 
 @Dao
@@ -44,6 +50,18 @@ interface BusinessDao {
 
     @Query("SELECT * FROM businesses LIMIT 1")
     suspend fun getActiveBusinessOnce(): Business?
+
+    @Query("SELECT * FROM businesses WHERE id = :id LIMIT 1")
+    fun observeById(id: Long): Flow<Business?>
+
+    @Query("SELECT * FROM businesses ORDER BY id ASC")
+    suspend fun getAllOnce(): List<Business>
+
+    @Query("SELECT * FROM businesses ORDER BY id ASC")
+    fun getAll(): Flow<List<Business>>
+
+    @Query("UPDATE businesses SET motto = :motto WHERE id = :businessId")
+    suspend fun updateMotto(businessId: Long, motto: String)
 }
 
 @Dao
@@ -83,6 +101,12 @@ interface ProductDao {
 
     @Query("UPDATE products SET isDeleted = 1 WHERE id = :productId")
     suspend fun softDelete(productId: Long)
+
+    @Query("UPDATE products SET stockQuantity = stockQuantity - :amount WHERE id = :productId AND stockQuantity >= :amount")
+    suspend fun decrementStockBy(productId: Long, amount: Int): Int
+
+    @Query("UPDATE products SET imageUri = :imageUri WHERE id = :productId")
+    suspend fun updateImageUri(productId: Long, imageUri: String)
 }
 
 @Dao
@@ -149,7 +173,34 @@ interface SaleDao {
         GROUP BY source
     """)
     suspend fun revenueBySource(businessId: Long, from: Long, to: Long): List<SourceRevenue>
+
+    @Query("""
+        SELECT COUNT(*) as cnt, COALESCE(SUM(amount), 0) as total
+        FROM sales
+        WHERE businessId = :businessId AND employeeId = :employeeId
+          AND timestamp >= :startTime AND timestamp < :endTime
+    """)
+    suspend fun employeeSalesSummary(businessId: Long, employeeId: Long, startTime: Long, endTime: Long): EmployeeSalesSummary
+
+    @Query("""
+        SELECT employeeId, COUNT(*) as cnt, COALESCE(SUM(amount), 0) as total
+        FROM sales
+        WHERE businessId = :businessId AND timestamp >= :startTime AND timestamp < :endTime
+        GROUP BY employeeId
+    """)
+    suspend fun salesByEmployeeInRange(businessId: Long, startTime: Long, endTime: Long): List<EmployeeSalesRow>
 }
+
+data class EmployeeSalesSummary(
+    val cnt: Int,
+    val total: Double
+)
+
+data class EmployeeSalesRow(
+    val employeeId: Long,
+    val cnt: Int,
+    val total: Double
+)
 
 data class ProductCount(
     val productId: Long,
@@ -210,6 +261,30 @@ interface EmployeeDao {
 
     @Query("DELETE FROM employees WHERE id = :employeeId")
     suspend fun deleteById(employeeId: Long)
+
+    @Query("SELECT * FROM employees WHERE userId = :userId LIMIT 1")
+    suspend fun getByUserId(userId: Long): Employee?
+
+    @Query("SELECT * FROM employees WHERE userId = :userId AND businessId = :businessId LIMIT 1")
+    suspend fun getByUserAndBusiness(userId: Long, businessId: Long): Employee?
+
+    @Query("UPDATE employees SET userId = :userId WHERE id = :employeeId AND businessId = :businessId")
+    suspend fun linkUserScoped(employeeId: Long, businessId: Long, userId: Long): Int
+
+    @Query("UPDATE employees SET role = :role WHERE id = :employeeId AND businessId = :businessId")
+    suspend fun updateRoleScoped(employeeId: Long, businessId: Long, role: String): Int
+
+    @Query("UPDATE employees SET isActive = :isActive WHERE id = :employeeId AND businessId = :businessId")
+    suspend fun updateActiveScoped(employeeId: Long, businessId: Long, isActive: Boolean): Int
+
+    @Query("DELETE FROM employees WHERE id = :employeeId AND businessId = :businessId")
+    suspend fun deleteByIdScoped(employeeId: Long, businessId: Long): Int
+
+    @Query("UPDATE employees SET phone = :phone, email = :email WHERE id = :employeeId AND businessId = :businessId")
+    suspend fun updateContactScoped(employeeId: Long, businessId: Long, phone: String, email: String): Int
+
+    @Query("UPDATE employees SET role = :role, phone = :phone, email = :email WHERE id = :employeeId AND businessId = :businessId")
+    suspend fun updateRoleAndContactScoped(employeeId: Long, businessId: Long, role: String, phone: String, email: String): Int
 }
 
 @Dao
@@ -217,11 +292,63 @@ interface ChatMessageDao {
     @Insert
     suspend fun insert(message: ChatMessage): Long
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(message: ChatMessage): Long
+
     @Query("SELECT * FROM chat_messages WHERE businessId = :businessId ORDER BY timestamp ASC")
     fun getMessagesByBusiness(businessId: Long): Flow<List<ChatMessage>>
 
+    @Query(
+        """
+        SELECT * FROM chat_messages
+        WHERE businessId = :businessId
+          AND (
+            threadKey = 'team'
+            OR isBroadcast = 1
+            OR (senderKey != '' AND senderKey = :memberKey)
+            OR (recipientKey != '' AND recipientKey = :memberKey)
+          )
+        ORDER BY timestamp ASC
+        """
+    )
+    fun getMessagesForMember(businessId: Long, memberKey: String): Flow<List<ChatMessage>>
+
+    @Query("SELECT * FROM chat_messages WHERE businessId = :businessId AND pendingPush = 1 ORDER BY timestamp ASC")
+    suspend fun getPendingPush(businessId: Long): List<ChatMessage>
+
+    @Query("SELECT * FROM chat_messages WHERE businessId = :businessId ORDER BY timestamp ASC")
+    suspend fun getAllByBusinessOnce(businessId: Long): List<ChatMessage>
+
+    @Query("SELECT * FROM chat_messages WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun getByRemoteId(remoteId: String): ChatMessage?
+
+    @Query("UPDATE chat_messages SET pendingPush = 0, remoteId = :remoteId WHERE id = :localId")
+    suspend fun confirmPush(localId: Long, remoteId: String)
+
+    @Query("UPDATE chat_messages SET readAt = :now WHERE businessId = :businessId AND recipientKey = :memberKey AND readAt IS NULL")
+    suspend fun markIncomingRead(businessId: Long, memberKey: String, now: Long): Int
+
     @Query("DELETE FROM chat_messages WHERE businessId = :businessId AND senderRole = 'client'")
     suspend fun deleteClientMessages(businessId: Long)
+
+    @Update
+    suspend fun update(message: ChatMessage)
+
+    @Query(
+        """
+        SELECT * FROM chat_messages
+        WHERE businessId = :businessId
+          AND (
+            (:threadKey = 'team' AND (threadKey = 'team' OR isBroadcast = 1))
+            OR (threadKey = :threadKey AND threadKey != 'team' AND (senderKey = :memberKey OR recipientKey = :memberKey))
+          )
+        ORDER BY timestamp ASC
+        """
+    )
+    fun getMessagesForThread(businessId: Long, threadKey: String, memberKey: String): Flow<List<ChatMessage>>
+
+    @Query("UPDATE chat_messages SET readAt = :now WHERE businessId = :businessId AND threadKey = :threadKey AND senderKey != :memberKey AND readAt IS NULL")
+    suspend fun markThreadIncomingRead(businessId: Long, threadKey: String, memberKey: String, now: Long): Int
 }
 
 @Dao
@@ -243,6 +370,9 @@ interface IssueReportDao {
 
     @Query("SELECT * FROM issue_reports WHERE businessId = :businessId ORDER BY createdAt DESC")
     fun getReportsByBusiness(businessId: Long): Flow<List<IssueReport>>
+
+    @Query("SELECT COUNT(*) FROM issue_reports WHERE businessId = :businessId AND status != 'Resolved'")
+    fun getOpenCountByBusiness(businessId: Long): Flow<Int>
 }
 
 @Dao

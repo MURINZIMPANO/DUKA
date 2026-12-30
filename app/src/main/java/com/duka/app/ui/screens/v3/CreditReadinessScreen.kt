@@ -82,7 +82,7 @@ fun CreditReadinessScreen(
     ebmRepository: EbmRepository,
     onBack: (() -> Unit)? = null
 ) {
-    val business by businessRepository.getActiveBusiness().collectAsState(initial = null)
+    val business by businessRepository.getSessionBusiness().collectAsState(initial = null)
     val businessId = business?.id ?: 0L
 
     var creditResult by remember { mutableStateOf<CreditScoreCalculator.CreditBreakdown?>(null) }

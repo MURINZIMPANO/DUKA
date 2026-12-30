@@ -91,6 +91,7 @@ fun EmployeeListScreen(
     var showMoreSheet by remember { mutableStateOf(false) }
     var showRemoveDialog by remember { mutableStateOf(false) }
     var showEditRoleSheet by remember { mutableStateOf(false) }
+    var showPerformanceSheet by remember { mutableStateOf(false) }
 
     // Sort: active first, then inactive
     val sortedEmployees = remember(listState.employees) {
@@ -197,6 +198,20 @@ fun EmployeeListScreen(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
 
+                // View Performance & Evaluation
+                Text(
+                    "View Performance & Evaluation",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            showMoreSheet = false
+                            showPerformanceSheet = true
+                        }
+                        .padding(12.dp),
+                    style = MaterialTheme.typography.bodyLarge.copy(color = Forest, fontWeight = FontWeight.SemiBold)
+                )
+                Divider()
+
                 // Edit role
                 Text(
                     "Edit role",
@@ -251,10 +266,26 @@ fun EmployeeListScreen(
         EditRoleSheet(
             employee = emp,
             onDismiss = { showEditRoleSheet = false },
-            onSave = { newRole ->
-                viewModel.editEmployeeRole(emp.id, newRole)
+            onSave = { newRole, phone, email ->
+                viewModel.updateRoleAndContact(emp.id, newRole, phone, email)
                 showEditRoleSheet = false
             }
+        )
+    }
+
+    // Performance & Evaluation Sheet
+    if (showPerformanceSheet && selectedEmployee != null) {
+        val emp = selectedEmployee!!
+        val performance by androidx.compose.runtime.produceState<EmployeeManagementViewModel.EmployeePerformance?>(
+            initialValue = null,
+            emp.id
+        ) {
+            value = viewModel.loadPerformance(emp)
+        }
+        PerformanceEvaluationSheet(
+            employee = emp,
+            performance = performance,
+            onDismiss = { showPerformanceSheet = false }
         )
     }
 
@@ -368,6 +399,13 @@ private fun EmployeeCard(
                         color = OnSurfaceVariant
                     )
                 )
+                val contactLine = listOf(employee.phone, employee.email).filter { it.isNotBlank() }.joinToString(" · ")
+                if (contactLine.isNotBlank()) {
+                    Text(
+                        contactLine,
+                        style = MaterialTheme.typography.bodySmall.copy(color = OnSurfaceVariant)
+                    )
+                }
             }
 
             // Right side: last seen + more button
@@ -399,9 +437,12 @@ private fun EmployeeCard(
 private fun EditRoleSheet(
     employee: Employee,
     onDismiss: () -> Unit,
-    onSave: (String) -> Unit
+    onSave: (String, String, String) -> Unit
 ) {
     var selectedRole by remember { mutableStateOf(employee.role) }
+    var customRole by remember { mutableStateOf(if (employee.role in listOf("cashier", "stockist", "manager")) "" else employee.role) }
+    var phone by remember { mutableStateOf(employee.phone) }
+    var email by remember { mutableStateOf(employee.email) }
     val roles = listOf("cashier" to "Cashier", "stockist" to "Stockist", "manager" to "Manager")
 
     ModalBottomSheet(
@@ -448,7 +489,7 @@ private fun EditRoleSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 roles.forEach { (value, label) ->
-                    val isSelected = selectedRole == value
+                    val isSelected = selectedRole == value && customRole.isBlank()
                     val chipColor = when (value) {
                         "manager" -> Forest
                         "stockist" -> Amber
@@ -457,7 +498,10 @@ private fun EditRoleSheet(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { selectedRole = value },
+                            .clickable {
+                                customRole = ""
+                                selectedRole = value
+                            },
                         shape = RoundedCornerShape(12.dp),
                         color = if (isSelected) chipColor else White,
                         border = androidx.compose.foundation.BorderStroke(
@@ -477,14 +521,139 @@ private fun EditRoleSheet(
                 }
             }
 
+            androidx.compose.material3.OutlinedTextField(
+                value = customRole,
+                onValueChange = { customRole = it },
+                label = { Text("Custom role (optional)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            androidx.compose.material3.OutlinedTextField(
+                value = phone,
+                onValueChange = { phone = it },
+                label = { Text("Phone (optional)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            androidx.compose.material3.OutlinedTextField(
+                value = email,
+                onValueChange = { email = it },
+                label = { Text("Email (optional)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+
             Spacer(modifier = Modifier.height(8.dp))
 
             androidx.compose.material3.Button(
-                onClick = { onSave(selectedRole) },
+                onClick = { onSave(customRole.trim().ifBlank { selectedRole }, phone, email) },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Text("Save changes", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun MetricRow(label: String, value: String, valueColor: androidx.compose.ui.graphics.Color = Ink) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium.copy(color = OnSurfaceVariant))
+        Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold, color = valueColor))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PerformanceEvaluationSheet(
+    employee: Employee,
+    performance: EmployeeManagementViewModel.EmployeePerformance?,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                "Performance & Role Evaluation",
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+            )
+            Text(
+                "${employee.name} • ${employee.role.replaceFirstChar { it.uppercase() }}",
+                style = MaterialTheme.typography.bodyMedium.copy(color = OnSurfaceVariant)
+            )
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = Canvas)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (performance == null) {
+                        Text("Loading performance data…", style = MaterialTheme.typography.bodyMedium.copy(color = OnSurfaceVariant))
+                    } else {
+                        val p = performance
+                        val fmt = java.text.NumberFormat.getNumberInstance(Locale.US)
+                        val resolutionText = if (p.chatsAssigned > 0) {
+                            "${p.chatsResolved * 100 / p.chatsAssigned}%"
+                        } else "No assigned chats"
+                        MetricRow("Sales today:", "${p.salesTodayCount}", Forest)
+                        MetricRow("Revenue today:", "RWF ${fmt.format(p.revenueToday)}", Forest)
+                        MetricRow("Sales (last 7 days):", "${p.salesWeekCount}")
+                        MetricRow("Revenue (last 7 days):", "RWF ${fmt.format(p.revenueWeek)}")
+                        MetricRow("Inquiries resolved:", if (p.chatsAssigned > 0) "${p.chatsResolved} of ${p.chatsAssigned} ($resolutionText)" else "None assigned")
+                        MetricRow("Last active:", p.lastSeenText)
+                    }
+                    MetricRow("Employee Code:", employee.code)
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Forest.copy(alpha = 0.1f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val summary = when {
+                    performance == null -> "Loading activity summary…"
+                    performance.salesWeekCount == 0 && performance.chatsAssigned == 0 ->
+                        "${performance.memberSinceText}. No sales or assigned customer chats recorded yet."
+                    else -> buildString {
+                        append(performance.memberSinceText).append(". ")
+                        append("${performance.salesWeekCount} sale${if (performance.salesWeekCount == 1) "" else "s"} recorded in the last 7 days")
+                        if (performance.chatsAssigned > 0) {
+                            append(", and ${performance.chatsResolved} of ${performance.chatsAssigned} assigned chats resolved.")
+                        } else {
+                            append(".")
+                        }
+                    }
+                }
+                Text(
+                    summary,
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall.copy(color = Forest)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            androidx.compose.material3.Button(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Close Summary")
             }
 
             Spacer(modifier = Modifier.height(24.dp))

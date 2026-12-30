@@ -186,6 +186,36 @@ fun AddEmployeeScreen(
                 }
             }
 
+            OutlinedTextField(
+                value = addState.customRole,
+                onValueChange = { viewModel.updateCustomRole(it) },
+                label = { Text("Custom role (optional)") },
+                placeholder = { Text("e.g. supervisor, cashier") },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                singleLine = true
+            )
+
+            OutlinedTextField(
+                value = addState.phone,
+                onValueChange = { viewModel.updatePhone(it) },
+                label = { Text("Phone (optional)") },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
+            )
+
+            OutlinedTextField(
+                value = addState.email,
+                onValueChange = { viewModel.updateEmail(it) },
+                label = { Text("Email (optional)") },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email)
+            )
+
             // Employee code (auto-generated, read-only)
             Text(
                 "Employee code",

@@ -41,7 +41,7 @@ import com.duka.app.data.local.entity.*
         // Phase 4 entities (client purchase flow) — additive, see MIGRATION_7_8
         com.duka.phase4.data.ClientPurchase::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class DukaDatabase : RoomDatabase() {
@@ -249,6 +249,56 @@ abstract class DukaDatabase : RoomDatabase() {
                         importedSaleId INTEGER NOT NULL
                     )
                 """.trimIndent())
+            }
+        }
+
+        /**
+         * Migration 8 → 9: Cross-device chat/team/role/product-image/motto additions.
+         * Purely additive ALTER TABLE statements with non-null defaults.
+         */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE businesses ADD COLUMN motto TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE products ADD COLUMN imageUri TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE sales ADD COLUMN employeeId INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE employees ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE employees ADD COLUMN email TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN threadKey TEXT NOT NULL DEFAULT 'team'")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN senderUserId INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN recipientUserId INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN senderKey TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN recipientKey TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN isBroadcast INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN attachmentUrl TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN attachmentName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN attachmentType TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN remoteId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN pendingPush INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN readAt INTEGER")
+
+                db.execSQL("ALTER TABLE purchases ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE purchases ADD COLUMN shopName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE purchases ADD COLUMN remoteId TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE explore_shops ADD COLUMN motto TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE explore_shops ADD COLUMN details TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE explore_shops ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE client_chat_messages ADD COLUMN senderUserId INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE client_chat_messages ADD COLUMN assignedEmployeeId INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE client_chat_messages ADD COLUMN resolvedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE client_chat_messages ADD COLUMN readAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE client_chat_messages ADD COLUMN attachmentUrl TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE client_chat_messages ADD COLUMN attachmentName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE client_chat_messages ADD COLUMN attachmentType TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE client_chat_messages ADD COLUMN productRef TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE client_chat_messages ADD COLUMN productName TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE remote_shop_products ADD COLUMN imageUrl TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE remote_shop_products ADD COLUMN stockQuantity INTEGER NOT NULL DEFAULT -1")
+
+                db.execSQL("ALTER TABLE client_purchases ADD COLUMN category TEXT NOT NULL DEFAULT ''")
             }
         }
     }

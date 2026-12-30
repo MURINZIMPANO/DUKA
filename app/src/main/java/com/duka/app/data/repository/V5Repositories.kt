@@ -58,8 +58,21 @@ class AppNotificationRepository @Inject constructor(
     fun getByUserAndTypes(userId: Long, types: List<String>): Flow<List<AppNotification>> =
         appNotificationDao.getByUserAndTypes(userId, types)
     suspend fun markAsRead(notificationId: Long) = appNotificationDao.markAsRead(notificationId)
+    suspend fun markAsRead(notificationId: Long, userId: Long) = appNotificationDao.markAsReadForUser(notificationId, userId)
     suspend fun markAllAsRead(userId: Long) = appNotificationDao.markAllAsRead(userId)
     suspend fun deleteById(notificationId: Long) = appNotificationDao.deleteById(notificationId)
+
+    suspend fun createDeduplicated(notification: AppNotification, windowMillis: Long = 120_000L): Long {
+        val cutoff = System.currentTimeMillis() - windowMillis
+        val recent = appNotificationDao.getRecentOnce(notification.userId)
+        val duplicate = recent.any {
+            it.type == notification.type &&
+                it.title == notification.title &&
+                it.body == notification.body &&
+                it.createdAt >= cutoff
+        }
+        return if (duplicate) -1L else appNotificationDao.insert(notification)
+    }
 }
 
 @Singleton

@@ -33,4 +33,32 @@ class EmployeeRepository @Inject constructor(
         employeeDao.getActiveEmployeeCount(businessId)
     suspend fun deleteById(employeeId: Long) =
         employeeDao.deleteById(employeeId)
+
+    suspend fun getByUserId(userId: Long): Employee? = employeeDao.getByUserId(userId)
+
+    suspend fun getByUserAndBusiness(userId: Long, businessId: Long): Employee? =
+        employeeDao.getByUserAndBusiness(userId, businessId)
+
+    suspend fun linkUser(employeeId: Long, businessId: Long, userId: Long): Boolean =
+        employeeDao.linkUserScoped(employeeId, businessId, userId) > 0
+
+    suspend fun updateContact(employeeId: Long, businessId: Long, phone: String, email: String): Boolean =
+        employeeDao.updateContactScoped(employeeId, businessId, phone, email) > 0
+
+    suspend fun updateRole(employeeId: Long, businessId: Long, role: String): Boolean =
+        employeeDao.updateRoleScoped(employeeId, businessId, role) > 0
+
+    suspend fun updateActive(employeeId: Long, businessId: Long, isActive: Boolean): Boolean =
+        employeeDao.updateActiveScoped(employeeId, businessId, isActive) > 0
+
+    suspend fun deleteById(employeeId: Long, businessId: Long): Boolean =
+        employeeDao.deleteByIdScoped(employeeId, businessId) > 0
+
+    suspend fun updateRoleAndContact(
+        employeeId: Long,
+        businessId: Long,
+        role: String,
+        phone: String,
+        email: String
+    ): Boolean = employeeDao.updateRoleAndContactScoped(employeeId, businessId, role, phone, email) > 0
 }
