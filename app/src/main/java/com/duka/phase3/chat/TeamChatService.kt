@@ -13,6 +13,7 @@ import com.duka.phase3.sync.SupabaseConfig
 import com.duka.phase3.sync.SupabaseRequestContext
 import com.duka.phase3.sync.SupabaseRealtimeClient
 import com.duka.phase3.sync.SupabaseRestClient
+import com.duka.phase3.sync.RealtimeChannels
 import com.duka.phase3.sync.longOrNull
 import com.duka.phase3.sync.str
 import kotlinx.coroutines.CoroutineScope
@@ -238,10 +239,11 @@ class TeamChatService @Inject constructor(
         }
     }
 
-    fun startSyncing(scope: CoroutineScope, businessId: Long, intervalMs: Long = 4_000L): Job {
-        return realtime.observeTableTicks(
+    suspend fun startSyncing(scope: CoroutineScope, businessId: Long, intervalMs: Long = 10_000L): Job {
+        val shopUuid = sessionShopUuid().orEmpty()
+        return realtime.observeChannelTicks(
             scope = scope,
-            table = "team_messages",
+            channel = if (shopUuid.isBlank()) "" else RealtimeChannels.teamChat(shopUuid),
             pollFallbackMillis = intervalMs,
             onTick = { syncNow(businessId) }
         )
@@ -282,6 +284,7 @@ class TeamChatService @Inject constructor(
                 put("user_id", me.id)
                 put("employee_id", emp.id)
                 put("member_role", "employee")
+                put("role_label", emp.role)
                 put("member_key", memberKey(me.id))
                 put("display_name", me.fullName.ifBlank { emp.name })
                 put("is_active", true)
@@ -304,6 +307,7 @@ class TeamChatService @Inject constructor(
                     put("user_id", m.userId)
                     put("employee_id", m.employeeId)
                     put("member_role", if (m.isOwner) "owner" else "employee")
+                    put("role_label", m.role)
                     put("member_key", m.memberKey)
                     put("display_name", m.name)
                     put("is_active", true)
@@ -383,6 +387,7 @@ class TeamChatService @Inject constructor(
         )
         if (res is SupabaseRestClient.Result.Success) {
             chatMessageDao.confirmPush(msg.id, msg.remoteId)
+            realtime.sendBroadcast(RealtimeChannels.teamChat(shopUuid), "message")
         } else {
             val failure = res as SupabaseRestClient.Result.Failure
             val tableMissing = failure.message.contains("PGRST205") ||

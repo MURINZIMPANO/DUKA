@@ -225,7 +225,8 @@ class SettingsViewModel @Inject constructor(
             val userId = currentUserId.value
             if (userId > 0) {
                 userRepository.softDelete(userId)
-                sessionManager.clearSession()
+                try { sessionManager.clearSession() } catch (_: Exception) { }
+                try { sessionManager.clearSavedAccounts() } catch (_: Exception) { }
                 onDone()
             }
         }
@@ -235,7 +236,8 @@ class SettingsViewModel @Inject constructor(
 
     fun logout(onDone: () -> Unit) {
         viewModelScope.launch {
-            sessionManager.clearSession()
+            try { sessionManager.clearSession() } catch (_: Exception) { }
+            try { sessionManager.clearSavedAccounts() } catch (_: Exception) { }
             onDone()
         }
     }

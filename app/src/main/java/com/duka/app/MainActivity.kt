@@ -270,10 +270,14 @@ fun DukaApp(
     if (phase4IsOwner) {
         androidx.compose.runtime.LaunchedEffect(sessionState.currentRole) {
             val businessId = sessionManager.getBusinessId()
-            // Realtime invalidation for incoming orders, with a 15s fallback poll.
-            val ticks = realtimeClient.observeTableTicks(
+            val biz = if (businessId > 0L) businessRepository.getBusinessById(businessId) else null
+            val shopUuid = biz?.let {
+                com.duka.phase3.sync.SupabaseRequestContext.shopUuidFor(it.id, it.createdAt)
+            }.orEmpty()
+            // Broadcast invalidation for confirmed orders, with a 15s fallback poll.
+            val ticks = realtimeClient.observeChannelTicks(
                 scope = this,
-                table = "client_sales",
+                channel = if (shopUuid.isBlank()) "" else com.duka.phase3.sync.RealtimeChannels.shopOrders(shopUuid),
                 pollFallbackMillis = 15_000L,
                 onTick = {
                     try {
@@ -452,6 +456,7 @@ fun DukaApp(
                         onNavigateToTax = { navController.navigate(NavRoutes.TAX_EBM) },
                         onNavigateToVoiceAdd = { navController.navigate(NavRoutes.VOICE_ADD) },
                         onNavigateToTeam = { navController.navigate(NavRoutes.EMPLOYEE_MANAGEMENT) },
+                        onNavigateToAddEmployee = { navController.navigate(NavRoutes.ADD_EMPLOYEE) },
                         onNavigateToAlerts = { navController.navigate(NavRoutes.ALERT_CENTRE) },
                         onNavigateToSettings = { navController.navigate(NavRoutes.SETTINGS) }
                     )
@@ -790,7 +795,9 @@ fun DukaApp(
                             phase3Repository = phase3Repository,
                             onShopRemoteSelected = { shopRemoteId, _ ->
                                 navController.navigate(NavRoutes.shopProfileRoute(shopRemoteId))
-                            }
+                            },
+                            clientUserId = sessionState.currentUser?.id ?: 0L,
+                            purchaseService = clientPurchaseSyncService
                         )
                     }
                 }
@@ -968,7 +975,9 @@ fun DukaApp(
                             onOpenShop = { remoteId ->
                                 navController.navigate(NavRoutes.shopProfileRoute(remoteId))
                             },
-                            onBack = if (navController.previousBackStackEntry != null) { { navController.popBackStack() } } else null
+                            onBack = if (navController.previousBackStackEntry != null) { { navController.popBackStack() } } else null,
+                            clientUserId = sessionState.currentUser?.id ?: 0L,
+                            purchaseService = clientPurchaseSyncService
                         )
                     }
                 }

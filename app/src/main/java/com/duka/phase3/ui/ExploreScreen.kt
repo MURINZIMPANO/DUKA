@@ -87,7 +87,9 @@ fun ExploreScreen(
     userDistrict: String,
     onOpenShop: (String) -> Unit,
     onBack: (() -> Unit)? = null,
-    initialCategoryFilter: String = ""
+    initialCategoryFilter: String = "",
+    clientUserId: Long = 0L,
+    purchaseService: com.duka.phase4.sync.ClientPurchaseSyncService? = null
 ) {
     val scope = rememberCoroutineScope()
     var searchQuery by remember { mutableStateOf("") }
@@ -126,14 +128,41 @@ fun ExploreScreen(
     val allShops by allShopsFlow.collectAsState(initial = emptyList())
     val newest by newestFlow.collectAsState(initial = emptyList())
     val searched by searchFlow.collectAsState(initial = emptyList())
+    val allProducts by remember { repository.observeAllProducts() }.collectAsState(initial = emptyList())
+    val purchases by (if (purchaseService != null && clientUserId > 0L) {
+        purchaseService.observeClientPurchases(clientUserId)
+    } else kotlinx.coroutines.flow.flowOf(emptyList())).collectAsState(initial = emptyList())
+    val taste = remember(purchases) { tasteFromPurchases(purchases) }
+
+    val suggestions = remember(searchQuery, allShops, allProducts, taste) {
+        buildSearchSuggestions(searchQuery, allShops, allProducts, taste)
+    }
 
     val trending = allShops.sortedByDescending { it.salesVelocity }.take(10)
-    val suggested = remember(allShops) {
-        // HEURISTIC, not AI: same category as shops the user opened before is not yet
-        // tracked, so Phase 3 ships popular-in-district as the starting rule. Honest
-        // note lives in README-PHASE3.md too — do not oversell this as personalization.
-        val inDistrict = allShops.filter { it.district.equals(userDistrict, ignoreCase = true) }
-        (if (inDistrict.isNotEmpty()) inDistrict else allShops).shuffled().take(10)
+    val suggested = remember(allShops, allProducts, taste, userDistrict) {
+        if (!taste.hasTaste) {
+            // New user fallback: popular in the user's district, then all shops.
+            val inDistrict = allShops.filter { it.district.equals(userDistrict, ignoreCase = true) }
+            (if (inDistrict.isNotEmpty()) inDistrict else allShops)
+                .sortedByDescending { it.salesVelocity }
+                .take(10)
+        } else {
+            val productsByShop = allProducts.groupBy { it.shopId }
+            allShops.sortedByDescending { shop ->
+                var score = 0.0
+                val categoryIdx = taste.topCategories.indexOf(shop.category.lowercase())
+                if (categoryIdx >= 0) score += (20 - categoryIdx.coerceAtMost(19)) * 10.0
+                val productHits = productsByShop[shop.remoteId].orEmpty().count { p ->
+                    val n = p.name.lowercase()
+                    taste.topProducts.any { tp -> n.contains(tp) || tp.contains(n) }
+                }
+                score += productHits * 25.0
+                // Popularity breaks ties; district affinity is a smaller boost.
+                score += shop.salesVelocity * 0.001
+                if (shop.district.equals(userDistrict, ignoreCase = true)) score += 5.0
+                score
+            }.take(10)
+        }
     }
 
     Scaffold(
@@ -169,24 +198,21 @@ fun ExploreScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // 1. Search bar — shops and products, live filtering.
+            // 1. Shared search bar + live suggestions (same component as Discover).
             item {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    placeholder = { Text("Search shops and products", color = OnSurfaceVariant) },
-                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = Forest) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Forest,
-                        unfocusedBorderColor = Mist,
-                        focusedContainerColor = White,
-                        unfocusedContainerColor = White
-                    )
+                UnifiedSearchBar(
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    placeholder = "Search shops and products",
+                    suggestions = suggestions,
+                    onSuggestionClick = { suggestion ->
+                        if (suggestion.kind == "product" && suggestion.shopRemoteId.isNotBlank()) {
+                            onOpenShop(suggestion.shopRemoteId)
+                        } else {
+                            searchQuery = suggestion.label
+                        }
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
 
@@ -289,10 +315,13 @@ fun ExploreScreen(
                 }
             }
 
-            // 5. Suggested for you — heuristic (popular-in-district), clearly not AI.
+            // 5. Suggested for you — ranked by your purchases, popular fallback.
             if (suggested.isNotEmpty()) {
                 item {
-                    ExploreSection(title = "Suggested for you", subtitle = "Popular in your district") {
+                    ExploreSection(
+                        title = "Suggested for you",
+                        subtitle = if (taste.hasTaste) "Based on your purchases" else "Popular in your district"
+                    ) {
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)

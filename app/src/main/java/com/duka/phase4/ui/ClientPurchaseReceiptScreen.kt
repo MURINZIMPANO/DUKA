@@ -45,6 +45,7 @@ import com.duka.app.ui.theme.OnSurfaceVariant
 import com.duka.app.ui.theme.White
 import com.duka.phase4.data.ClientPurchase
 import com.duka.phase4.sync.ClientPurchaseSyncService
+import kotlinx.coroutines.launch
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -73,6 +74,8 @@ fun ClientPurchaseReceiptScreen(
 ) {
     val purchase by service.observePurchase(purchaseRemoteId)
         .collectAsState(initial = null)
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val isPending = purchase?.pendingPush == true
     var receiptNumber by remember { mutableStateOf(purchase?.receiptNumber ?: "") }
     var checked by remember { mutableStateOf(false) }
     val currencyFormat = remember { NumberFormat.getNumberInstance(Locale.US) }
@@ -88,10 +91,13 @@ fun ClientPurchaseReceiptScreen(
         label = "phase4ReceiptScale"
     )
 
-    // Trigger the EBM mock exactly once for this purchase (idempotent-ish: the
-    // number is stored on the row so re-entry reuses it rather than minting a new one).
-    LaunchedEffect(purchaseRemoteId) {
+    // Trigger the EBM mock only after the server has confirmed the payment.
+    LaunchedEffect(purchaseRemoteId, purchase?.pendingPush) {
         val p = service.getPurchase(purchaseRemoteId) ?: return@LaunchedEffect
+        if (p.pendingPush) {
+            checked = false
+            return@LaunchedEffect
+        }
         if (p.receiptNumber.isBlank()) {
             val result = ebmGateway.sendReceipt(0L, p.total, p.productName)
             if (result.success) {
@@ -121,21 +127,22 @@ fun ClientPurchaseReceiptScreen(
                 modifier = Modifier
                     .size(96.dp)
                     .scale(successScale)
-                    .background(Forest, CircleShape),
+                    .background(if (isPending) Clay else Forest, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    Icons.Filled.Check, contentDescription = "Purchase successful",
+                    if (isPending) Icons.Outlined.CloudOff else Icons.Filled.Check,
+                    contentDescription = if (isPending) "Payment pending" else "Purchase successful",
                     tint = White, modifier = Modifier.size(52.dp)
                 )
             }
             Spacer(Modifier.height(20.dp))
             Text(
-                "Purchase successful",
+                if (isPending) "Payment pending" else "Purchase successful",
                 fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink
             )
             Text(
-                "Instant EBM receipt",
+                if (isPending) "Waiting for server confirmation" else "Instant EBM receipt",
                 fontSize = 13.sp, color = OnSurfaceVariant
             )
             Spacer(Modifier.height(22.dp))
@@ -165,8 +172,8 @@ fun ClientPurchaseReceiptScreen(
                 }
             }
 
-            // Visible pending-sync state — never silent, retriable on next sync.
-            val showPending = (purchase?.pendingPush ?: false) || syncState.lastError != null
+            // Visible pending-sync state — never silent, retriable.
+            val showPending = isPending || syncState.lastError != null
             if (showPending) {
                 Spacer(Modifier.height(12.dp))
                 Surface(
@@ -184,11 +191,19 @@ fun ClientPurchaseReceiptScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "Purchase pending — will complete when you're back online",
-                            fontSize = 12.sp, color = Clay
+                            syncState.lastError
+                                ?: "Payment pending — the order is recorded only after the server confirms it.",
+                            fontSize = 12.sp, color = Clay,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                DukaPrimaryButton(
+                    text = if (syncState.inProgress) "Retrying…" else "Retry payment",
+                    onClick = { scope.launch { service.retryPurchase(purchaseRemoteId) } },
+                    enabled = !syncState.inProgress
+                )
             }
 
             Spacer(Modifier.height(26.dp))

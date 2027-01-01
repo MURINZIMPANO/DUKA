@@ -23,7 +23,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -146,14 +150,21 @@ fun OwnerClientChatListScreen(
     }
 
     var filter by remember { mutableStateOf("all") }
-    val visible = remember(conversations, filter) {
+    var searchQuery by remember { mutableStateOf("") }
+    val visible = remember(conversations, filter, searchQuery) {
+        val q = searchQuery.trim()
         conversations.filter { c ->
-            when (filter) {
+            val matchesFilter = when (filter) {
                 "unread" -> c.unreadCount > 0
                 "open" -> !c.isResolved
                 "resolved" -> c.isResolved
                 else -> true
             }
+            val matchesSearch = q.isBlank() ||
+                c.clientName.contains(q, ignoreCase = true) ||
+                c.productName.contains(q, ignoreCase = true) ||
+                c.latest.text.contains(q, ignoreCase = true)
+            matchesFilter && matchesSearch
         }
     }
 
@@ -208,6 +219,34 @@ fun OwnerClientChatListScreen(
                     }
                 }
             }
+
+            // Search conversations by client name, product or text.
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                placeholder = { Text("Search conversations…", fontSize = 13.sp, color = OnSurfaceVariant) },
+                leadingIcon = {
+                    Icon(Icons.Outlined.Search, contentDescription = null, tint = OnSurfaceVariant, modifier = Modifier.size(18.dp))
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotBlank()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Clear search", tint = OnSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(20.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Forest,
+                    unfocusedBorderColor = Mist,
+                    focusedContainerColor = White,
+                    unfocusedContainerColor = White
+                )
+            )
 
             if (shopLoading) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

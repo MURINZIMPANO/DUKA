@@ -12,7 +12,9 @@ import com.duka.app.data.repository.PurchaseRepository
 import com.duka.app.data.repository.SaleRepository
 import com.duka.app.data.repository.StockAdjustmentRepository
 import com.duka.app.data.session.SessionManager
+import com.duka.phase3.sync.RealtimeChannels
 import com.duka.phase3.sync.SupabaseConfig
+import com.duka.phase3.sync.SupabaseRealtimeClient
 import com.duka.phase3.sync.SupabaseRestClient
 import com.duka.phase3.sync.dbl
 import com.duka.phase3.sync.longOrNull
@@ -46,7 +48,8 @@ class ClientPurchaseSyncService @Inject constructor(
     private val stockAdjustmentRepository: StockAdjustmentRepository,
     private val appNotificationRepository: AppNotificationRepository,
     private val userDao: UserDao,
-    private val sessionManager: SessionManager
+    private val sessionManager: SessionManager,
+    private val realtime: SupabaseRealtimeClient
 ) {
     data class SyncState(
         val inProgress: Boolean = false,
@@ -112,10 +115,18 @@ class ClientPurchaseSyncService @Inject constructor(
             importedSaleId = 0,
             category = category
         )
+        // Local row starts as pending. It is only marked paid (and mirrored to
+        // the customer's spending dashboard) after the server confirms payment.
         dao.upsert(purchase)
-        mirrorToClientBudget(purchase)
         pushOne(purchase)
         return dao.getByRemoteId(purchase.remoteId) ?: purchase
+    }
+
+    /** Re-run server confirmation for one purchase (used by the Retry button). */
+    suspend fun retryPurchase(remoteId: String): ClientPurchase? {
+        val purchase = dao.getByRemoteId(remoteId) ?: return null
+        if (SupabaseConfig.IS_CONFIGURED) pushOne(purchase)
+        return dao.getByRemoteId(remoteId)
     }
 
     suspend fun retryPending() {
@@ -170,12 +181,20 @@ class ClientPurchaseSyncService @Inject constructor(
 
         _syncState.value = _syncState.value.copy(inProgress = true)
 
-        val res = client.get(
+        var res = client.get(
             table = "client_sales",
-            filters = mapOf("shop_id" to "eq.$shopRemoteId"),
+            filters = mapOf("shop_id" to "eq.$shopRemoteId", "payment_status" to "eq.paid"),
             order = "timestamp_millis.asc",
             limit = 200
         )
+        if (res is SupabaseRestClient.Result.Failure && SupabaseRestClient.isMissingColumnError(res.message)) {
+            res = client.get(
+                table = "client_sales",
+                filters = mapOf("shop_id" to "eq.$shopRemoteId"),
+                order = "timestamp_millis.asc",
+                limit = 200
+            )
+        }
         if (res is SupabaseRestClient.Result.Failure) {
             _syncState.value = _syncState.value.copy(
                 inProgress = false,
@@ -195,6 +214,8 @@ class ClientPurchaseSyncService @Inject constructor(
             val o = try { el.jsonObject } catch (_: Exception) { return@forEach }
             val remoteId = o.str("id")
             if (remoteId.isBlank()) return@forEach
+            val paymentStatus = o.str("payment_status")
+            if (paymentStatus.isNotBlank() && paymentStatus != "paid") return@forEach
             try {
                 val existing = dao.getByRemoteId(remoteId)
                 val purchase = ClientPurchase(
@@ -346,66 +367,97 @@ class ClientPurchaseSyncService @Inject constructor(
     private suspend fun pushOne(purchase: ClientPurchase) {
         if (!SupabaseConfig.IS_CONFIGURED) {
             _syncState.value = SyncState(
-                lastError = "Backend not configured — purchase saved on this device only",
+                lastError = "Backend not configured — payment cannot be confirmed yet",
                 configured = false
             )
             return
         }
         _syncState.value = _syncState.value.copy(inProgress = true, lastError = null)
 
+        // Already paid on the server (e.g. retry after a lost response)?
+        val existingRes = client.get(
+            table = "client_sales",
+            filters = mapOf("id" to "eq.${purchase.remoteId}"),
+            limit = 1
+        )
+        if (existingRes is SupabaseRestClient.Result.Success &&
+            existingRes.body.isNotBlank() && existingRes.body != "[]"
+        ) {
+            val row = client.parseArray(existingRes.body).firstOrNull()
+                ?.let { runCatching { it.jsonObject }.getOrNull() }
+            val status = row?.str("payment_status").orEmpty()
+            if (status.isBlank() || status == "paid") {
+                dao.confirmPush(purchase.remoteId)
+                mirrorToClientBudget(purchase)
+                _syncState.value = SyncState(configured = true)
+                realtime.sendBroadcast(RealtimeChannels.shopOrders(purchase.shopRemoteId), "order")
+                return
+            }
+        }
+
         ensureShopRow(purchase.shopRemoteId, purchase.shopName)
 
-        val base = buildJsonObject {
+        // 1. Create a server-side payment intent (status pending; total computed by DB).
+        val intentPayload = buildJsonObject {
             put("id", purchase.remoteId)
             put("shop_id", purchase.shopRemoteId)
-            put("shop_name", purchase.shopName)
+            put("client_user_id", purchase.clientUserId)
             put("product_name", purchase.productName)
+            put("category", purchase.category)
             put("unit_price", purchase.unitPrice)
             put("quantity", purchase.quantity)
-            put("total", purchase.total)
-            put("receipt_number", purchase.receiptNumber)
-            put("client_user_id", purchase.clientUserId)
-            put("timestamp_millis", purchase.timestamp)
+            put("provider", "mobile_money")
         }
-        val rich = buildJsonObject {
-            base.forEach { (k, v) -> put(k, v) }
-            put("category", purchase.category)
-            put("product_id", 0L)
-        }
-
-        var res = client.post(
-            table = "client_sales",
-            bodyJson = rich.toString(),
+        val intentRes = client.post(
+            table = "payment_intents",
+            bodyJson = intentPayload.toString(),
             preferReturn = "minimal",
             mergeDuplicates = false
         )
-        if (res is SupabaseRestClient.Result.Failure &&
-            (SupabaseRestClient.isMissingColumnError(res.message) || res.message.contains("PGRST204"))
-        ) {
-            res = client.post(
-                table = "client_sales",
-                bodyJson = base.toString(),
-                preferReturn = "minimal",
-                mergeDuplicates = false
-            )
+        if (intentRes is SupabaseRestClient.Result.Failure) {
+            val duplicate = intentRes.code == 409 ||
+                intentRes.message.contains("23505") ||
+                intentRes.message.contains("duplicate key")
+            if (!duplicate) {
+                _syncState.value = SyncState(
+                    lastError = "Payment could not start: ${intentRes.message}",
+                    configured = true
+                )
+                return
+            }
         }
 
-        when (res) {
+        // 2. Server-verified confirmation: only this RPC creates the paid order row.
+        val confirmPayload = buildJsonObject {
+            put("p_intent_id", purchase.remoteId)
+            put("p_order_id", purchase.remoteId)
+            put("p_provider", "mobile_money")
+            put("p_provider_ref", "PAY-" + purchase.remoteId.take(8).uppercase())
+        }
+        val confirmRes = client.rpc(
+            function = "duka_confirm_payment",
+            bodyJson = confirmPayload.toString()
+        )
+        when (confirmRes) {
             is SupabaseRestClient.Result.Success -> {
-                dao.confirmPush(purchase.remoteId)
-                _syncState.value = SyncState(configured = true)
-            }
-            is SupabaseRestClient.Result.Failure -> {
-                val duplicate = res.code == 409 || res.message.contains("23505") || res.message.contains("duplicate key")
-                if (duplicate) {
+                val confirmed = client.parseArray(confirmRes.body).firstOrNull()
+                if (confirmed != null) {
                     dao.confirmPush(purchase.remoteId)
+                    mirrorToClientBudget(purchase)
                     _syncState.value = SyncState(configured = true)
+                    realtime.sendBroadcast(RealtimeChannels.shopOrders(purchase.shopRemoteId), "order")
                 } else {
                     _syncState.value = SyncState(
-                        lastError = "Purchase not yet synced: ${res.message}",
+                        lastError = "Payment confirmation returned no order — tap Retry",
                         configured = true
                     )
                 }
+            }
+            is SupabaseRestClient.Result.Failure -> {
+                _syncState.value = SyncState(
+                    lastError = "Payment not confirmed: ${confirmRes.message}",
+                    configured = true
+                )
             }
         }
     }

@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SentimentSatisfiedAlt
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Card
@@ -199,6 +200,7 @@ fun ChatScreen(
     var draft by remember { mutableStateOf("") }
     var typingNames by remember { mutableStateOf<List<String>>(emptyList()) }
     var showEmojiBar by remember { mutableStateOf(false) }
+    var chatSearch by remember { mutableStateOf("") }
 
     LaunchedEffect(threadKey, businessId, teamChatService) {
         if (teamChatService != null && businessId > 0L) {
@@ -563,6 +565,104 @@ fun ChatScreen(
             CommerceBackgroundCanvas(modifier = Modifier.fillMaxSize())
 
             Column(modifier = Modifier.fillMaxSize()) {
+                val allDmTargets = if (members.isNotEmpty()) {
+                    members.filter { it.userId > 0L && it.userId != myUid }
+                } else {
+                    storeEmployees.filter { it.isActive && it.userId > 0L && it.userId != myUid }
+                        .map { TeamChatService.TeamMember(it.userId, it.id, it.name, it.role, false) }
+                }
+                // Chat search — find employees / conversations by name or role.
+                OutlinedTextField(
+                    value = chatSearch,
+                    onValueChange = { chatSearch = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(White)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    placeholder = { Text("Search people or role…", fontSize = 13.sp, color = OnSurfaceVariant) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Outlined.Search,
+                            contentDescription = null,
+                            tint = OnSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        if (chatSearch.isNotBlank()) {
+                            IconButton(onClick = { chatSearch = "" }) {
+                                Icon(
+                                    Icons.Outlined.Close,
+                                    contentDescription = "Clear search",
+                                    tint = OnSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(20.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Forest,
+                        unfocusedBorderColor = Mist,
+                        focusedContainerColor = Canvas,
+                        unfocusedContainerColor = Canvas
+                    )
+                )
+                if (chatSearch.isNotBlank()) {
+                    val query = chatSearch.trim()
+                    val matches = allDmTargets.filter {
+                        it.name.contains(query, ignoreCase = true) ||
+                            it.role.contains(query, ignoreCase = true)
+                    }
+                    Surface(
+                        color = White,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                            if (matches.isEmpty()) {
+                                Text(
+                                    "No team members match \"$query\".",
+                                    fontSize = 12.sp,
+                                    color = OnSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 8.dp)
+                                )
+                            } else {
+                                matches.forEach { m ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                selectedPeer = m
+                                                isBroadcastMode = false
+                                                chatSearch = ""
+                                            }
+                                            .padding(vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.size(8.dp).clip(CircleShape)
+                                                .background(if (m.isOwner) Amber else Color(0xFF4CAF50))
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            m.name + if (m.isOwner) " (Owner)" else "",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Ink
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            m.role.replaceFirstChar { it.uppercase() },
+                                            fontSize = 11.sp,
+                                            color = OnSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 // Thread selector pills
                 Row(
                     modifier = Modifier
@@ -626,11 +726,10 @@ fun ChatScreen(
                         }
                     }
 
-                    val dmTargets = if (members.isNotEmpty()) {
-                        members.filter { it.userId > 0L && it.userId != myUid }
-                    } else {
-                        storeEmployees.filter { it.isActive && it.userId > 0L && it.userId != myUid }
-                            .map { TeamChatService.TeamMember(it.userId, it.id, it.name, it.role, false) }
+                    val dmTargets = allDmTargets.filter { member ->
+                        chatSearch.isBlank() ||
+                            member.name.contains(chatSearch.trim(), ignoreCase = true) ||
+                            member.role.contains(chatSearch.trim(), ignoreCase = true)
                     }
                     dmTargets.forEach { member ->
                         val selected = selectedPeer?.memberKey == member.memberKey

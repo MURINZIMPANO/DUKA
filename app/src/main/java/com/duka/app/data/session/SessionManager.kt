@@ -259,9 +259,16 @@ class SessionManager @Inject constructor(
             prefs.remove(KEY_BUSINESS_ID)
             prefs.remove(KEY_ROLE)
             prefs.remove(KEY_USER_NAME)
-            // NOTE: Language preference and saved account list are NOT cleared on logout.
+            // NOTE: Language preference is NOT cleared on logout.
         }
         SupabaseRequestContext.clear()
+    }
+
+    /** Clear all remembered accounts from DataStore (called on logout so the next launch starts clean). */
+    suspend fun clearSavedAccounts() {
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_SAVED_ACCOUNTS)
+        }
     }
 
     /** Recompute RLS context headers from the persisted session (also called at app start). */

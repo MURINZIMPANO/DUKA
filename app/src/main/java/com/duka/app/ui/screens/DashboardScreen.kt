@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.OfflineBolt
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -101,6 +102,7 @@ fun DashboardScreen(
     onNavigateToTax: () -> Unit,
     onNavigateToVoiceAdd: () -> Unit,
     onNavigateToTeam: () -> Unit = {},
+    onNavigateToAddEmployee: () -> Unit = {},
     onNavigateToAlerts: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {}
 ) {
@@ -555,6 +557,50 @@ fun DashboardScreen(
                                     Text("$count order${if (count != 1) "s" else ""}", style = MaterialTheme.typography.bodySmall.copy(color = Forest, fontWeight = FontWeight.SemiBold))
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // Direct Add Employee action — owners create staff from the home screen.
+            if (employeeRepository != null) {
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp)),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = White),
+                        onClick = onNavigateToAddEmployee
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.PersonAdd,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = Forest
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Add employee",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Ink
+                                )
+                                Text(
+                                    "Create a staff account bound to this shop",
+                                    style = MaterialTheme.typography.bodySmall.copy(color = OnSurfaceVariant)
+                                )
+                            }
+                            Text(
+                                "Add →",
+                                style = MaterialTheme.typography.bodyMedium.copy(color = Forest)
+                            )
                         }
                     }
                 }

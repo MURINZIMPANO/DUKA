@@ -50,9 +50,9 @@ import com.duka.phase4.sync.ClientPurchaseSyncService
 import kotlinx.coroutines.launch
 /**
  * Phase 4 — Purchase bottom sheet, opened by tapping a product on a Shop Profile.
- * Quantity selector, payment-method PLACEHOLDER (display only — same honesty as
- * the V3 client store: no real Mobile Money processing in this phase), and a Buy
- * button that records the purchase local-first and navigates to the receipt.
+ * Quantity selector, server-verified Mobile Money payment (payment_intents +
+ * duka_confirm_payment RPC), and a Buy button that records the purchase only
+ * after server confirmation, then navigates to the receipt.
  *
  * OFFLINE HANDLING (binding spec): the record is always created (local-first);
  * whether the backend confirmed it is shown from syncState. When the push failed
@@ -82,6 +82,7 @@ fun ClientPurchaseSheet(
     var recording by remember { mutableStateOf(false) }
     var pendingOffline by remember { mutableStateOf(false) }
     var recordedRemoteId by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
     val syncState by service.syncState.collectAsState()
     val scope = rememberCoroutineScope()
 
@@ -171,17 +172,27 @@ fun ClientPurchaseSheet(
             }
             Spacer(Modifier.height(16.dp))
 
-            // Payment method placeholder — display only, per phase scope.
+            // Payment method — server-verified payment intent flow.
             Text("Payment method", fontSize = 12.sp, color = OnSurfaceVariant)
             Spacer(Modifier.height(4.dp))
-            Surface(shape = RoundedCornerShape(8.dp), color = Mist, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    "Mobile Money •••• 214",
-                    modifier = Modifier.padding(12.dp),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Forest
-                )
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = Mist,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        "Mobile Money",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Forest
+                    )
+                    Text(
+                        "Payment is verified by the server before the order is recorded.",
+                        fontSize = 11.sp,
+                        color = OnSurfaceVariant
+                    )
+                }
             }
             Spacer(Modifier.height(16.dp))
 
@@ -197,8 +208,11 @@ fun ClientPurchaseSheet(
             }
             Spacer(Modifier.height(16.dp))
 
-            // Offline / pending notice — visible, never silent.
-            if (pendingOffline) {
+            // Failure / pending notice — visible, never silent, retryable.
+            val notice = errorMessage ?: if (pendingOffline) {
+                "Payment pending — not confirmed by the server yet. Tap Retry payment."
+            } else null
+            if (notice != null) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = Clay.copy(alpha = 0.1f),
@@ -214,29 +228,53 @@ fun ClientPurchaseSheet(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "Purchase pending — will complete when you're back online",
+                            notice,
                             fontSize = 12.sp, color = Clay
                         )
                     }
                 }
                 Spacer(Modifier.height(10.dp))
             }
+            if (maxQty <= 0) {
+                Text(
+                    "This product is out of stock.",
+                    fontSize = 12.sp, color = Clay,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
 
             DukaPrimaryButton(
                 text = when {
-                    recording -> "Recording…"
-                    pendingOffline -> "Done"
-                    else -> "Buy"
+                    recording -> "Processing payment…"
+                    pendingOffline -> "Retry payment"
+                    else -> "Pay ₣%,.0f".format(product.price * quantity)
                 },
                 onClick = {
-                    if (pendingOffline) {
-                        // Acknowledged the pending state — go to the receipt view.
-                        onPurchaseRecorded(recordedRemoteId, true)
-                    } else if (!recording) {
+                    if (recording) return@DukaPrimaryButton
+                    if (pendingOffline && recordedRemoteId.isNotBlank()) {
                         recording = true
+                        errorMessage = null
+                        scope.launch {
+                            val updated = service.retryPurchase(recordedRemoteId)
+                            recording = false
+                            if (updated != null && !updated.pendingPush) {
+                                pendingOffline = false
+                                onPurchaseRecorded(recordedRemoteId, false)
+                            } else {
+                                errorMessage = service.syncState.value.lastError
+                                    ?: "Payment still not confirmed. Check your connection and retry."
+                            }
+                        }
+                    } else {
+                        if (quantity <= 0 || quantity > maxQty || product.stockQuantity == 0) {
+                            errorMessage = "Invalid quantity or out of stock."
+                            return@DukaPrimaryButton
+                        }
+                        recording = true
+                        errorMessage = null
+                        pendingOffline = false
                         val qty = quantity
                         val price = product.price
-                        // Record local-first; syncState tells us if the push failed.
                         scope.launch {
                             val purchase = service.recordPurchase(
                                 shopRemoteId = shopRemoteId,
@@ -248,9 +286,14 @@ fun ClientPurchaseSheet(
                                 category = product.category
                             )
                             recordedRemoteId = purchase.remoteId
-                            pendingOffline = purchase.pendingPush || syncState.lastError != null
                             recording = false
-                            if (!pendingOffline) onPurchaseRecorded(purchase.remoteId, false)
+                            if (!purchase.pendingPush) {
+                                onPurchaseRecorded(purchase.remoteId, false)
+                            } else {
+                                pendingOffline = true
+                                errorMessage = service.syncState.value.lastError
+                                    ?: "Payment not confirmed by the server. Tap Retry payment."
+                            }
                         }
                     }
                 },

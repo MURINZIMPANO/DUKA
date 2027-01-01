@@ -36,3 +36,10 @@ Thumbs.db
 # EAS / Expo local state
 .easignore
 .expo/
+
+# Local env files (contain secrets)
+.env.local
+
+# Admin portal build artifacts
+admin-portal/.next/
+admin-portal/.env.local

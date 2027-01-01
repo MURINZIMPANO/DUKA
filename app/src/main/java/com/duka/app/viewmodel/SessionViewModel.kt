@@ -485,10 +485,15 @@ class SessionViewModel @Inject constructor(
     fun logout() {
         viewModelScope.launch {
             try {
-                sessionManager.clearSession()
+                try { sessionManager.clearSession() } catch (_: Exception) { }
+                try { sessionManager.clearSavedAccounts() } catch (_: Exception) { }
                 _uiState.update {
                     SessionUiState(
                         isLoading = false,
+                        currentUser = null,
+                        currentUserName = "",
+                        currentRole = null,
+                        currentBusinessId = 0L,
                         destination = NavDestination.Login,
                         sessionEpoch = ++sessionEpochCounter
                     )

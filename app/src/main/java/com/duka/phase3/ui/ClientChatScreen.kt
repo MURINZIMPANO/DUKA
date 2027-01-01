@@ -459,16 +459,29 @@ fun ClientChatScreen(
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            if (sendState.lastError != null) {
-                Text(
-                    sendState.lastError!!,
+            sendState.lastError?.let { errorText ->
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Clay.copy(alpha = 0.12f))
                         .padding(horizontal = 16.dp, vertical = 6.dp),
-                    color = Clay,
-                    fontSize = 12.sp
-                )
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        errorText,
+                        modifier = Modifier.weight(1f),
+                        color = Clay,
+                        fontSize = 12.sp
+                    )
+                    TextButton(onClick = {
+                        scope.launch {
+                            service.retryPending(conversationId, shopRemoteId)
+                            service.pullMessages(conversationId, shopRemoteId)
+                        }
+                    }) {
+                        Text("Retry", color = Clay, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             CommerceBackgroundCanvas(modifier = Modifier.fillMaxSize())

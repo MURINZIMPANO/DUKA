@@ -13,6 +13,7 @@ import com.duka.phase3.sync.SupabaseConfig
 import com.duka.phase3.sync.SupabaseRequestContext
 import com.duka.phase3.sync.SupabaseRealtimeClient
 import com.duka.phase3.sync.SupabaseRestClient
+import com.duka.phase3.sync.RealtimeChannels
 import com.duka.phase3.sync.intOrNull
 import com.duka.phase3.sync.longOrNull
 import com.duka.phase3.sync.str
@@ -143,10 +144,10 @@ class ClientChatService(
         clientUserId: Long
     ): Job {
         pollJob?.cancel()
-        pollJob = realtime.observeTableTicks(
+        pollJob = realtime.observeChannelTicks(
             scope = scope,
-            table = "messages",
-            pollFallbackMillis = 3_000L,
+            channel = RealtimeChannels.clientChat(shopRemoteId, conversationId),
+            pollFallbackMillis = 8_000L,
             onTick = {
                 pullMessages(conversationId, shopRemoteId)
                 retryPending(conversationId, shopRemoteId)
@@ -157,10 +158,10 @@ class ClientChatService(
 
     fun startShopInboxPolling(scope: CoroutineScope, shopRemoteId: String): Job {
         inboxJob?.cancel()
-        inboxJob = realtime.observeTableTicks(
+        inboxJob = realtime.observeChannelTicks(
             scope = scope,
-            table = "messages",
-            pollFallbackMillis = 4_000L,
+            channel = RealtimeChannels.shopChatInbox(shopRemoteId),
+            pollFallbackMillis = 8_000L,
             onTick = {
                 pullShopInbox(shopRemoteId)
                 retryPendingForShop(shopRemoteId)
@@ -211,7 +212,7 @@ class ClientChatService(
         dao.pendingAll().forEach { pushOne(it) }
     }
 
-    private suspend fun retryPending(conversationId: String, shopRemoteId: String) {
+    suspend fun retryPending(conversationId: String, shopRemoteId: String) {
         dao.pendingFor(conversationId).forEach { pushOne(it) }
     }
 
@@ -463,6 +464,9 @@ class ClientChatService(
             is SupabaseRestClient.Result.Success -> {
                 dao.confirmPushByRemoteId(msg.remoteId)
                 _sendState.value = SendState(configured = true)
+                // Content-free ticks: peers pull the new row immediately via RLS REST.
+                realtime.sendBroadcast(RealtimeChannels.clientChat(msg.shopId, msg.conversationId), "message")
+                realtime.sendBroadcast(RealtimeChannels.shopChatInbox(msg.shopId), "message")
             }
             is SupabaseRestClient.Result.Failure -> {
                 if (SupabaseRestClient.isMissingColumnError(res.message) || res.message.contains("PGRST204")) {
@@ -485,6 +489,8 @@ class ClientChatService(
                     if (retry is SupabaseRestClient.Result.Success) {
                         dao.confirmPushByRemoteId(msg.remoteId)
                         _sendState.value = SendState(configured = true)
+                        realtime.sendBroadcast(RealtimeChannels.clientChat(msg.shopId, msg.conversationId), "message")
+                        realtime.sendBroadcast(RealtimeChannels.shopChatInbox(msg.shopId), "message")
                         return
                     }
                     _sendState.value = SendState(

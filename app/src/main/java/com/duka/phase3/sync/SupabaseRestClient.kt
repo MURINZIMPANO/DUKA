@@ -99,6 +99,23 @@ class SupabaseRestClient(
             request("DELETE", target)
         }
 
+    /** Call a Postgres function exposed through PostgREST /rpc/<name>. */
+    suspend fun rpc(
+        function: String,
+        bodyJson: String,
+        preferReturn: String = "representation"
+    ): Result = withContext(Dispatchers.IO) {
+        request(
+            "POST",
+            "$url/rpc/${enc(function)}",
+            bodyJson,
+            extraHeaders = mapOf(
+                "Prefer" to "return=$preferReturn",
+                "Content-Type" to "application/json"
+            )
+        )
+    }
+
     /**
      * Upload bytes to a Storage bucket. Returns public URL on success.
      */

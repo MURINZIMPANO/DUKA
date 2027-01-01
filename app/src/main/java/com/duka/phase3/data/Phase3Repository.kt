@@ -39,6 +39,9 @@ interface RemoteShopProductDao {
     @Query("SELECT * FROM remote_shop_products WHERE shopId = :shopId ORDER BY name ASC")
     fun observeByShop(shopId: String): Flow<List<RemoteShopProduct>>
 
+    @Query("SELECT * FROM remote_shop_products ORDER BY name ASC LIMIT 500")
+    fun observeAll(): Flow<List<RemoteShopProduct>>
+
     @Query("DELETE FROM remote_shop_products WHERE shopId = :shopId")
     suspend fun deleteByShop(shopId: String)
 
@@ -81,6 +84,9 @@ class Phase3Repository @Inject constructor(
 
     fun observeShopProducts(shopRemoteId: String): Flow<List<RemoteShopProduct>> =
         remoteProductDao.observeByShop(shopRemoteId)
+
+    /** All cached public products across shops (client home Products view + search). */
+    fun observeAllProducts(): Flow<List<RemoteShopProduct>> = remoteProductDao.observeAll()
 
     suspend fun shopById(shopRemoteId: String) = exploreShopDao.getById(shopRemoteId)
 
