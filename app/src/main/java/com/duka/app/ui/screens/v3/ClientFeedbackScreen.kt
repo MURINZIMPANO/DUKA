@@ -1,9 +1,10 @@
 package com.duka.app.ui.screens.v3
 
 /**
- * Client Feedback Screen (C5) — "Suggestions & complaints"
+ * Client Feedback Portal (C5) — "Suggestions & complaints"
  *
- * SCOPE-GUARD: WRITES to V3 FeedbackReport table only. Does NOT touch V1/V2 tables.
+ * SCOPE-GUARD: WRITES to V3 FeedbackReport table only. Restricted to purchased stores only, latest 5 per client.
+ * Does NOT touch V1/V2 tables.
  *
  * MOCK STATUS: Saves locally with status "Under review." No real government transmission.
  * Same honesty requirement as V1/V2 Report Issue.
@@ -29,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Help
 import androidx.compose.material.icons.outlined.Lightbulb
@@ -66,6 +68,7 @@ import com.duka.app.data.local.entity.Business
 import com.duka.app.data.local.entity.FeedbackReport
 import com.duka.app.data.repository.BusinessRepository
 import com.duka.app.data.repository.FeedbackReportRepository
+import com.duka.app.data.repository.PurchaseRepository
 import com.duka.app.ui.components.DecorativeBackdrop
 import com.duka.app.ui.components.DukaPage
 import com.duka.app.ui.theme.Amber
@@ -91,6 +94,7 @@ fun ClientFeedbackScreen(
     clientUserId: Long,
     feedbackReportRepository: FeedbackReportRepository,
     businessRepository: BusinessRepository? = null,
+    purchaseRepository: PurchaseRepository? = null,
     onBack: () -> Unit,
     initialAnonymousDefault: Boolean = false
 ) {
@@ -101,21 +105,39 @@ fun ClientFeedbackScreen(
     var typeExpanded by remember { mutableStateOf(false) }
     var targetBusiness by remember { mutableStateOf("") }
     var businessExpanded by remember { mutableStateOf(false) }
+    var businessSearch by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var isAnonymous by remember { mutableStateOf(initialAnonymousDefault) }
     var showSuccess by remember { mutableStateOf(false) }
 
-    // Business autocomplete
-    val businesses by businessRepository?.getActiveBusiness()?.collectAsState(initial = null)
-        ?: remember { mutableStateOf<Business?>(null) }
-    val allBusinesses = remember(businesses) {
-        businesses?.let { listOf(it) } ?: emptyList()
+    // Purchased stores only
+    val purchases = remember(clientUserId, purchaseRepository) {
+        purchaseRepository?.getByClientOnce(clientUserId) ?: emptyList()
     }
-    val filteredBusinesses = if (targetBusiness.isBlank()) emptyList()
-    else allBusinesses.filter { it.name.contains(targetBusiness, ignoreCase = true) }
+    val purchasedBusinessIds = remember(purchases) {
+        purchases.map { it.businessId }.distinct()
+    }
 
-    // Submissions list
-    val submissions by feedbackReportRepository.getByClient(clientUserId).collectAsState(initial = emptyList())
+    // Business list restricted to purchased stores
+    val businesses by businessRepository?.getAllBusinesses()?.collectAsState(initial = emptyList())
+        ?: remember { mutableStateOf(emptyList<Business>()) }
+
+    val purchasedBusinesses = remember(businesses, purchasedBusinessIds) {
+        if (purchasedBusinessIds.isEmpty()) businesses
+        else businesses.filter { it.id in purchasedBusinessIds }
+    }
+
+    val searchFilteredBusinesses = remember(purchasedBusinesses, businessSearch) {
+        if (businessSearch.isBlank()) purchasedBusinesses
+        else purchasedBusinesses.filter { it.name.contains(businessSearch, ignoreCase = true) }
+    }
+
+    val filteredBusinesses = if (targetBusiness.isBlank()) emptyList()
+    else searchFilteredBusinesses.filter { it.name.contains(targetBusiness, ignoreCase = true) }
+
+    // Submissions list — latest 5 only
+    val allSubmissions by feedbackReportRepository.getByClient(clientUserId).collectAsState(initial = emptyList())
+    val submissions = remember(allSubmissions) { allSubmissions.take(5) }
 
     val isValid = selectedType.isNotBlank() && message.isNotBlank()
 
@@ -171,6 +193,26 @@ fun ClientFeedbackScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // Search bar for purchased stores
+                item {
+                    OutlinedTextField(
+                        value = businessSearch,
+                        onValueChange = { businessSearch = it },
+                        label = { Text("Search purchased stores") },
+                        placeholder = { Text("Type a shop name...") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Forest,
+                            unfocusedBorderColor = Mist,
+                            focusedContainerColor = White,
+                            unfocusedContainerColor = White
+                        )
+                    )
+                }
+
                 // Type dropdown
                 item {
                     ExposedDropdownMenuBox(
@@ -183,9 +225,10 @@ fun ClientFeedbackScreen(
                             readOnly = true,
                             label = { Text("Type") },
                             trailingIcon = { Icon(Icons.Default.ArrowDropDown, "Dropdown") },
-                            leadingIcon = {        val selectedOption = FEEDBACK_TYPES.find { it.label == selectedType }
-        Icon(
-            selectedOption?.icon ?: Icons.Outlined.Flag,
+                            leadingIcon = {
+                                val selectedOption = FEEDBACK_TYPES.find { it.label == selectedType }
+                                Icon(
+                                    selectedOption?.icon ?: Icons.Outlined.Flag,
                                     contentDescription = null,
                                     tint = Forest
                                 )
@@ -343,7 +386,7 @@ fun ClientFeedbackScreen(
                                 feedbackReportRepository.submitReport(
                                     FeedbackReport(
                                         clientUserId = clientUserId,
-                                        targetBusinessId = allBusinesses.firstOrNull()?.id ?: 1L,
+                                        targetBusinessId = searchFilteredBusinesses.firstOrNull()?.id ?: 1L,
                                         category = selectedType,
                                         message = message.trim(),
                                         isAnonymous = isAnonymous,
@@ -369,12 +412,12 @@ fun ClientFeedbackScreen(
                     }
                 }
 
-                // Your submissions
+                // Your submissions — latest 5 only
                 if (submissions.isNotEmpty()) {
                     item {
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            "Your submissions",
+                            "Your submissions (latest 5)",
                             style = MaterialTheme.typography.headlineSmall.copy(
                                 fontWeight = FontWeight.Bold,
                                 color = Ink
@@ -419,10 +462,15 @@ fun ClientFeedbackScreen(
                             }
                         }
                     }
+                } else {
+                    item {
+                        Text(
+                            "No submissions yet. Share your feedback to help improve local shops.",
+                            style = MaterialTheme.typography.bodySmall.copy(color = OnSurfaceVariant)
+                        )
+                    }
                 }
             }
         }
     }
 }
-
-

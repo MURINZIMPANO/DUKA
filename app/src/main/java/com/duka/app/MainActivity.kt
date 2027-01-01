@@ -880,6 +880,7 @@ fun DukaApp(
                                 clientUserId = clientUserId,
                                 feedbackReportRepository = feedbackReportRepository,
                                 businessRepository = businessRepository,
+                                purchaseRepository = purchaseRepository,
                                 onBack = { navController.popBackStack() },
                                 initialAnonymousDefault = anonDefault
                             )
