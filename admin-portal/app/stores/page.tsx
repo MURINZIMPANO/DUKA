@@ -54,13 +54,13 @@ export default function StoresPage() {
           <input className="input" style={{ flex: 1, minWidth: 200 }} placeholder="Search shops…" value={search} onChange={(e) => setSearch(e.target.value)} />
           <select className="input" style={{ minWidth: 140 }} value={filterCategory} onChange={(e) => setFilterCategory(e.target.value)}>
             <option value="">All categories</option>
-            {[...new Set(shops.map((s) => s.category))].map((cat) => (
+            {Array.from(new Set(shops.map((s) => s.category))].map((cat) => (
               <option key={cat} value={cat}>{cat}</option>
             ))}
           </select>
           <select className="input" style={{ minWidth: 140 }} value={filterDistrict} onChange={(e) => setFilterDistrict(e.target.value)}>
             <option value="">All districts</option>
-            {[...new Set(shops.map((s) => s.district))].map((dist) => (
+            {Array.from(new Set(shops.map((s) => s.district))].map((dist) => (
               <option key={dist} value={dist}>{dist}</option>
             ))}
           </select>

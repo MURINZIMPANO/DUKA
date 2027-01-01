@@ -35,8 +35,8 @@ export default function CustomerDetailPage({ params }: { params: { id: string } 
 
   const totalSpending = useMemo(() => sales.reduce((sum, s) => sum + Number(s.total ?? 0), 0), [sales]);
   const totalOrders = sales.length;
-  const uniqueShops = useMemo(() => [...new Set(sales.map((s) => s.shop_name || shopMap.get(s.shop_id)?.name || "—"))], [sales, shopMap]);
-  const preferredSectors = useMemo(() => [...new Set(sales.map((s) => shopMap.get(s.shop_id)?.category || "").filter(Boolean))], [sales, shopMap]);
+  const uniqueShops = useMemo(() => Array.from(new Set(sales.map((s) => s.shop_name || shopMap.get(s.shop_id)?.name || "—"))], [sales, shopMap]);
+  const preferredSectors = useMemo(() => Array.from(new Set(sales.map((s) => shopMap.get(s.shop_id)?.category || "").filter(Boolean))], [sales, shopMap]);
 
   if (loading) return <main style={{ padding: 40 }}>Loading…</main>;
   if (!session || !isAdmin) return <main style={{ padding: 40 }}><a href="/customers">← Back</a><h1>Admin access required</h1></main>;

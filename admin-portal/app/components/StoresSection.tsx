@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "../../lib/auth";
-import { Shop, ShopProduct, priceRangeSymbol } from "../../lib/supabase";
+import { Shop, ShopProduct, priceRangeSymbol, money } from "../../lib/supabase";
 
 interface StoreMember {
   shop_id: string;
@@ -22,6 +22,7 @@ export default function StoresSection({
 }) {
   const { supabase, session, isAdmin } = useAuth();
   const [shops, setShops] = useState<Shop[]>([]);
+  const [loadingShops, setLoadingShops] = useState(true);
   const [filterCategory, setFilterCategory] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
   const [filterDistrict, setFilterDistrict] = useState("");
@@ -35,6 +36,7 @@ export default function StoresSection({
         .order("registered_at", { ascending: false })
         .limit(1000);
       setShops((data as Shop[]) ?? []);
+      setLoadingShops(false);
     })();
   }, [supabase]);
 
@@ -66,16 +68,12 @@ export default function StoresSection({
     return result;
   }, [shops, filterCategory, filterStatus, filterDistrict, search]);
 
-  const shopMap = useMemo<Record<string, Shop>>(
-    (members: StoreMember[]) => {
-      const m = new Map<string, Shop>();
-      (members ?? []).forEach((m) => m.shop_id && m.shop_id !== "" && m.shop_id in filtered.map((s) => s.id));
-      return m;
-    },
-    [filtered]
-  );
+  const shopMap = useMemo<Map<string, Shop>>(() => {
+    const m = new Map<string, Shop>();
+    filtered.forEach((s) => m.set(s.id, s));
+    return m;
+  }, [filtered]);
 
-  // Load store members for employee counts
   const [membersMap, setMembersMap] = useState<Record<string, StoreMember[]>>({});
 
   useEffect(() => {
@@ -85,12 +83,11 @@ export default function StoresSection({
         .from("store_members")
         .select("*")
         .order("joined_at", { ascending: false });
-      const map = (data as StoreMember[][] ??
-        [])
+      const map = (data as StoreMember[] ?? [])
         .reduce((acc, row) => {
           const sid = row.shop_id;
           if (!acc[sid]) acc[sid] = [];
-          acc[sid].push(row as StoreMember);
+          acc[sid].push(row);
           return acc;
         }, {} as Record<string, StoreMember[]>);
       setMembersMap(map);
@@ -104,8 +101,7 @@ export default function StoresSection({
   if (loadingShops) return <p className="muted">Loading shops…</p>;
   if (shops.length === 0) return <p className="muted">No shops registered yet.</p>;
 
-  // Compute employee counts per shop
-  const shopEmployeeCounts = useMemo<Record<string, number>>(() => {
+  const shopEmployeeCounts = useMemo<Map<string, number>>(() => {
     const m = new Map<string, number>();
     Object.keys(membersMap).forEach((shopId) => {
       const ms = membersMap[shopId];
@@ -113,6 +109,9 @@ export default function StoresSection({
     });
     return m;
   }, [membersMap]);
+
+  const categoryOptions = Array.from(new Set(filtered.map((s) => s.category)));
+  const districtOptions = Array.from(new Set(filtered.map((s) => s.district)));
 
   return (
     <main style={{ maxWidth: 1200, margin: "0 auto", padding: 24 }}>
@@ -133,7 +132,7 @@ export default function StoresSection({
             onChange={(e) => setFilterCategory(e.target.value)}
           >
             <option value="">All categories</option>
-            {[...new Set(filtered.map((s) => s.category))].map((cat) => (
+            {categoryOptions.map((cat) => (
               <option key={cat} value={cat}>{cat}</option>
             ))}
           </select>
@@ -143,7 +142,7 @@ export default function StoresSection({
             onChange={(e) => setFilterDistrict(e.target.value)}
           >
             <option value="">All districts</option>
-            {[...new Set(filtered.map((s) => s.district))].map((dist) => (
+            {districtOptions.map((dist) => (
               <option key={dist} value={dist}>{dist}</option>
             ))}
           </select>
@@ -173,7 +172,7 @@ export default function StoresSection({
             </thead>
             <tbody>
               {filtered.map((s) => {
-                const employees = shopEmployeeCounts[s.id] ?? 0;
+                const employees = shopEmployeeCounts.get(s.id) ?? 0;
                 const revenue = Number(s.avg_price ?? 0) * (s.product_count ?? 0);
                 return (
                   <tr key={s.id} style={{ borderBottom: "1px solid var(--mist)" }}>
@@ -210,11 +209,7 @@ export default function StoresSection({
 
         {filtered.length > 0 ? (
           filtered.map((s) => {
-            // Load products for this shop
-            const products: ShopProduct[] = [];
-            // We'll show basic info; products loaded on demand
-
-            const employees = shopEmployeeCounts[s.id] ?? 0;
+            const employees = shopEmployeeCounts.get(s.id) ?? 0;
 
             return (
               <div key={s.id} style={{ marginBottom: 32, paddingBottom: 24, borderBottom: "1px solid var(--mist)" }}>
@@ -256,21 +251,11 @@ export default function StoresSection({
                         </tr>
                       </thead>
                       <tbody>
-                        {/* Products loaded via separate query; showing placeholder if none */}
-                        {s.product_count > 0 ? (
-                          // Would query shop_products; placeholder for now
-                          <tr>
-                            <td style={{ padding: 6, fontSize: 13 }} colspan={2}>
-                              <p className="muted">Products synced from shop devices</p>
-                            </td>
-                          </tr>
-                        ) : (
-                          <tr>
-                            <td style={{ padding: 6, fontSize: 13 }} colspan={2}>
-                              <p className="muted">No products registered yet</p>
-                            </td>
-                          </tr>
-                        )}
+                        <tr>
+                          <td style={{ padding: 6, fontSize: 13 }} colSpan={2}>
+                            <p className="muted">Products synced from shop devices</p>
+                          </td>
+                        </tr>
                       </tbody>
                     </table>
                   ) : (
@@ -282,21 +267,18 @@ export default function StoresSection({
                 {isAdmin && (
                   <div style={{ marginTop: 20, paddingTop: 16, borderTop: "1px solid var(--mist)" }}>
                     <button
-                      className={`button ${s.is_flagged ? "secondary" : "danger"}`
-                      }
+                      className={`button ${s.is_flagged ? "secondary" : "danger"}`}
                       style={{
                         width: "100%",
                         padding: "10px",
                         fontSize: 14,
                       }}
                       onClick={() => {
-                        // Toggle flag
                         supabase
                           .from("shops")
                           .update({ is_flagged: !s.is_flagged })
                           .eq("id", s.id)
                           .select();
-                        // Reload would be nice but out of scope for this component
                       }}
                     >
                       {s.is_flagged ? "Unflag shop" : "Flag shop"}

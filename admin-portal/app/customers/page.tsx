@@ -102,7 +102,7 @@ export default function CustomersPage() {
           <input className="input" style={{ flex: 1, minWidth: 200 }} placeholder="Search customer id, shop, sector…" value={search} onChange={(e) => setSearch(e.target.value)} />
           <select className="input" style={{ minWidth: 160 }} value={filterShop} onChange={(e) => setFilterShop(e.target.value)}>
             <option value="">All shops</option>
-            {[...new Set(customers.flatMap((c) => c.shops))].map((shop) => (
+            {Array.from(new Set(customers.flatMap((c) => c.shops))].map((shop) => (
               <option key={shop} value={shop}>{shop}</option>
             ))}
           </select>

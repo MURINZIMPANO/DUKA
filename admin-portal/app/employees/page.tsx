@@ -82,7 +82,7 @@ export default function EmployeesPage() {
           </select>
           <select className="input" style={{ minWidth: 140 }} value={filterRole} onChange={(e) => setFilterRole(e.target.value)}>
             <option value="">All roles</option>
-            {[...new Set(members.map((m) => m.member_role))].map((r) => (
+            {Array.from(new Set(members.map((m) => m.member_role))].map((r) => (
               <option key={r} value={r}>{r}</option>
             ))}
           </select>

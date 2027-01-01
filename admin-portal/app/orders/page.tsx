@@ -91,7 +91,7 @@ export default function OrdersPage() {
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 20 }}>
           <select className="input" style={{ minWidth: 160 }} value={filterShop} onChange={(e) => setFilterShop(e.target.value)}>
             <option value="">All shops</option>
-            {[...new Set(shops.map((s) => s.name))].map((name) => (
+            {Array.from(new Set(shops.map((s) => s.name))].map((name) => (
               <option key={name} value={name}>{name}</option>
             ))}
           </select>

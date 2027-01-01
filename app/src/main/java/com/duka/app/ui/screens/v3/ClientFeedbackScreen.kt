@@ -110,9 +110,12 @@ fun ClientFeedbackScreen(
     var isAnonymous by remember { mutableStateOf(initialAnonymousDefault) }
     var showSuccess by remember { mutableStateOf(false) }
 
-    // Purchased stores only
-    val purchases = remember(clientUserId, purchaseRepository) {
-        purchaseRepository?.getByClientOnce(clientUserId) ?: emptyList()
+    // Purchased stores only (load asynchronously since getByClientOnce is suspend)
+    var purchases by remember { mutableStateOf(emptyList<com.duka.app.data.local.entity.Purchase>()) }
+    LaunchedEffect(clientUserId, purchaseRepository) {
+        if (purchaseRepository != null) {
+            purchases = purchaseRepository.getByClientOnce(clientUserId)
+        }
     }
     val purchasedBusinessIds = remember(purchases) {
         purchases.map { it.businessId }.distinct()

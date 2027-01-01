@@ -97,7 +97,7 @@ export default function AccountsPage() {
         });
       }
     });
-    return [...m.values()].sort((a, b) => b.orders - a.orders);
+    return Array.from(m.values()).sort((a, b) => b.orders - a.orders);
   }, [sales]);
 
   const filteredMembers = useMemo(() => {
