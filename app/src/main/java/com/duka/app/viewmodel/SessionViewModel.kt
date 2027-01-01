@@ -43,7 +43,8 @@ class SessionViewModel @Inject constructor(
     private val userRepository: UserRepository,
     private val businessRepository: BusinessRepository,
     private val employeeRepository: EmployeeRepository,
-    private val productCatalogSync: ProductCatalogSync
+    private val productCatalogSync: ProductCatalogSync,
+    private val supabaseClient: com.duka.phase3.sync.SupabaseRestClient
 ) : ViewModel() {
 
     val savedAccounts: StateFlow<List<SavedAccount>> = sessionManager.savedAccounts
@@ -207,7 +208,13 @@ class SessionViewModel @Inject constructor(
 
                 // Query Employee table by code — one row expected
                 // First check if any employee with this code exists (active or not)
-                val anyEmployee = employeeRepository.getByCodeAny(code)
+                var anyEmployee = employeeRepository.getByCodeAny(code)
+                if (anyEmployee == null) {
+                    // FALLBACK: this device has no local row for the new employee yet.
+                    // Pull the membership from Supabase (store_members.employee_code) and
+                    // create the local Business/User/Employee rows so login works at once.
+                    anyEmployee = pullEmployeeFromServer(code)
+                }
                 if (anyEmployee == null) {
                     _uiState.update {
                         it.copy(
@@ -277,6 +284,82 @@ class SessionViewModel @Inject constructor(
                     it.copy(isLoading = false, error = "Employee login failed: ${e.message}")
                 }
             }
+        }
+    }
+
+    /**
+     * Look up an employee by code in Supabase store_members and mirror the row
+     * into the local Room DB. Returns null when the code is unknown or offline.
+     */
+    private suspend fun pullEmployeeFromServer(code: String): com.duka.app.data.local.entity.Employee? {
+        if (!com.duka.phase3.sync.SupabaseConfig.IS_CONFIGURED) return null
+        return try {
+            val res = supabaseClient.get(
+                table = "store_members",
+                filters = mapOf("employee_code" to "eq.${code.uppercase()}", "is_active" to "eq.true"),
+                limit = 1
+            )
+            val body = (res as? com.duka.phase3.sync.SupabaseRestClient.Result.Success)?.body ?: return null
+            val row = supabaseClient.parseArray(body).firstOrNull()?.let {
+                runCatching { it.jsonObject }.getOrNull()
+            } ?: return null
+            val shopUuid = row.str("shop_id")
+            val displayName = row.str("display_name").ifBlank { "Employee" }
+            val roleLabel = row.str("role_label").ifBlank { "cashier" }
+            val serverUserId = row.longOrNull("user_id")
+
+            // Resolve or create the local business for this shop UUID.
+            val shopRes = supabaseClient.get(
+                table = "shops",
+                filters = mapOf("id" to "eq.$shopUuid"),
+                limit = 1
+            )
+            val shopRow = (shopRes as? com.duka.phase3.sync.SupabaseRestClient.Result.Success)?.body
+                ?.let { supabaseClient.parseArray(it).firstOrNull() }
+                ?.let { runCatching { it.jsonObject }.getOrNull() }
+            val shopName = shopRow?.str("name")?.ifBlank { null } ?: "Shop"
+            val all = businessRepository.getAllOnce()
+            val localBusiness = all.firstOrNull {
+                com.duka.phase3.sync.SupabaseRequestContext.shopUuidFor(it.id, it.createdAt) == shopUuid
+            } ?: run {
+                val newId = businessRepository.createBusiness(
+                    com.duka.app.data.local.entity.Business(
+                        name = shopName,
+                        type = shopRow?.str("category")?.ifBlank { null } ?: "Other",
+                        employeeCount = 0,
+                        language = "en",
+                        district = shopRow?.str("district").orEmpty()
+                    )
+                )
+                businessRepository.getById(newId)
+            } ?: return null
+
+            val existingUser = if (serverUserId > 0L) userRepository.getById(serverUserId) else null
+            val userId = existingUser?.id ?: userRepository.createUser(
+                User(
+                    businessId = localBusiness.id,
+                    fullName = displayName,
+                    phoneOrEmail = "${code.lowercase()}@staff.duka.local",
+                    passwordHash = "",
+                    role = "employee"
+                )
+            )
+            val newEmp = com.duka.app.data.local.entity.Employee(
+                businessId = localBusiness.id,
+                userId = userId,
+                code = code.uppercase(),
+                name = displayName,
+                role = roleLabel,
+                isActive = true,
+                joinedAt = System.currentTimeMillis(),
+                lastSeenAt = null,
+                phone = "",
+                email = ""
+            )
+            val empId = employeeRepository.addEmployee(newEmp)
+            employeeRepository.getById(empId)
+        } catch (_: Exception) {
+            null
         }
     }
 

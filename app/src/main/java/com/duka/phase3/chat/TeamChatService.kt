@@ -288,6 +288,7 @@ class TeamChatService @Inject constructor(
                 put("member_key", memberKey(me.id))
                 put("display_name", me.fullName.ifBlank { emp.name })
                 put("is_active", true)
+                put("employee_code", emp.code)
             }
             client.post(
                 table = "store_members",
@@ -302,6 +303,10 @@ class TeamChatService @Inject constructor(
         val members = teamMembers(businessId).filter { it.userId > 0L }
         if (members.isNotEmpty()) {
             val rows = members.map { m ->
+                // Look up employee code for this member (employees have a code; owner doesn't)
+                val empCode = if (!m.isOwner && m.employeeId > 0L) {
+                    employeeDao.getById(m.employeeId)?.code ?: ""
+                } else ""
                 buildJsonObject {
                     put("shop_id", shopUuid)
                     put("user_id", m.userId)
@@ -311,6 +316,7 @@ class TeamChatService @Inject constructor(
                     put("member_key", m.memberKey)
                     put("display_name", m.name)
                     put("is_active", true)
+                    put("employee_code", empCode)
                 }
             }
             val arr = kotlinx.serialization.json.JsonArray(rows)

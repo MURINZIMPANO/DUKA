@@ -16,7 +16,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
@@ -26,6 +25,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
+
 
 @HiltViewModel
 class EmployeeManagementViewModel @Inject constructor(
@@ -178,7 +178,11 @@ class EmployeeManagementViewModel @Inject constructor(
                 }
                 if (code.isBlank() || employeeRepository.getByCodeAny(code) != null) {
                     _addState.update {
-                        it.copy(isSubmitting = false, generatedCode = generateUniqueCode(), error = "Could not reserve a unique code — tap refresh and try again")
+                        it.copy(
+                            isSubmitting = false,
+                            generatedCode = generateUniqueCode(),
+                            error = "Could not reserve a unique code — tap refresh and try again"
+                        )
                     }
                     return@launch
                 }
@@ -215,6 +219,9 @@ class EmployeeManagementViewModel @Inject constructor(
                         email = email
                     )
                 )
+
+                // IMMEDIATE sync: push membership to Supabase right away so employee can login from any device
+                teamChatService.syncStoreMembers(businessId)
 
                 _addState.update {
                     it.copy(
